@@ -1,0 +1,93 @@
+{
+ "name": "ICU.Live Canal",
+ "width": 1920,
+ "height": 1080,
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 900,
+   "h": 220,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 8,
+   "h": 220,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 818,
+   "w": 400,
+   "h": 40,
+   "text": "{channel.status_text}",
+   "font": "Segoe UI",
+   "size": 26,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 530,
+   "y": 818,
+   "w": 400,
+   "h": 40,
+   "text": "Puesto {channel.rank_position}",
+   "font": "Segoe UI",
+   "size": 26,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "right",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 858,
+   "w": 840,
+   "h": 56,
+   "text": "{channel.program}",
+   "font": "Segoe UI",
+   "size": 38,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 920,
+   "w": 520,
+   "h": 80,
+   "text": "{channel.viewers:n} espectadores",
+   "font": "Segoe UI",
+   "size": 56,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 620,
+   "y": 940,
+   "w": 310,
+   "h": 50,
+   "text": "{channel.likes:n} me gusta",
+   "font": "Segoe UI",
+   "size": 28,
+   "bold": false,
+   "color": "#FFB8C7BF",
+   "align": "right",
+   "wrap": false
+  }
+ ]
+}

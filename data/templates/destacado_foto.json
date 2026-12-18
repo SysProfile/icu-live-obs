@@ -1,0 +1,75 @@
+{
+ "name": "Destacado con foto",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.featured_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 780,
+   "w": 1200,
+   "h": 240,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 780,
+   "w": 8,
+   "h": 240,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "image",
+   "x": 92,
+   "y": 812,
+   "w": 112,
+   "h": 112,
+   "src": "{tools.featured_photo}",
+   "round": true
+  },
+  {
+   "type": "text",
+   "x": 230,
+   "y": 798,
+   "w": 660,
+   "h": 48,
+   "text": "{tools.featured_author}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 900,
+   "y": 798,
+   "w": 330,
+   "h": 48,
+   "text": "{tools.featured_amount}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "right",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 230,
+   "y": 856,
+   "w": 1000,
+   "h": 150,
+   "text": "{tools.featured_text}",
+   "font": "Segoe UI",
+   "size": 38,
+   "bold": false,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": true
+  }
+ ]
+}

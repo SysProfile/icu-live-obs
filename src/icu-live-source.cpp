@@ -1,0 +1,1792 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 SysProfile
+// ICU.Live para OBS: fuente «ICU.Live» que dibuja una placa armada por elementos (rectángulos y textos) con los datos
+// en vivo de la API de ICU.Live (https://cdn.icu.live/v1/<parte>?format=vmix, con la clave en la cabecera X-API-Key).
+//
+// Cada texto se escribe con marcadores {parte.campo}, por ejemplo «{channel.viewers:n} espectadores» o
+// «{chat.messages_1_author}: {chat.messages_1_text}»: un mismo elemento puede mezclar partes distintas. El plugin
+// consulta solo las partes que usa la placa. «:n» separa los miles con punto. Si todos los marcadores de un texto
+// vienen vacíos, el texto no se muestra (así no queda « %» suelto). «show_if» (en la placa o en un elemento) lo
+// muestra solo cuando ese campo trae algo distinto de vacío, 0 o false.
+//
+// Los textos se dibujan con DirectWrite (con emojis de color y fuentes de reemplazo) en el hilo de consulta y se
+// suben como textura al dibujar.
+//
+// La placa es un JSON (propiedad «Diseño»); las plantillas de data/templates son el punto de partida.
+#include <obs-module.h>
+#include "gt-import.h"
+#include <util/platform.h>
+
+#include <windows.h>
+#include <winhttp.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <wincrypt.h>
+#include <dpapi.h>
+#include <shlwapi.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cmath>
+#include <map>
+#include <random>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+OBS_DECLARE_MODULE()
+
+MODULE_EXPORT const char *obs_module_name(void)
+{
+	return "ICU.Live";
+}
+
+MODULE_EXPORT const char *obs_module_description(void)
+{
+	return "Placas con los datos en vivo de ICU.Live";
+}
+
+static const char *TEMPLATES[][2] = {
+	{"canal", "Canal"},
+	{"chat", "Chat"},
+	{"chat_lista", "Chat (últimos 4 mensajes, con foto)"},
+	{"encuesta", "Encuesta"},
+	{"encuesta_barras", "Encuesta con barras"},
+	{"meta", "Meta"},
+	{"meta_barra", "Meta con barra"},
+	{"destacado", "Destacado"},
+	{"destacado_foto", "Destacado con foto"},
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Datos
+
+using DataMap = std::map<std::string, std::string>; // "channel.viewers" -> "27647"
+
+static std::wstring to_wide(const std::string &s)
+{
+	if (s.empty())
+		return std::wstring();
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+	std::wstring w(n, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+	return w;
+}
+
+// GET https://… con WinHTTP; devuelve el cuerpo o vacío si falla
+// cancel: lugar donde queda la sesión mientras dura el pedido; cerrarla desde otro hilo lo corta (al cerrar OBS)
+static std::string http_get(const std::string &url, const std::string &api_key, int &status, int &retry_after,
+			    std::atomic<HINTERNET> *cancel)
+{
+	status = 0;
+	retry_after = 0;
+	std::wstring wurl = to_wide(url);
+	URL_COMPONENTS uc = {};
+	uc.dwStructSize = sizeof(uc);
+	wchar_t host[256] = {}, path[2048] = {};
+	uc.lpszHostName = host;
+	uc.dwHostNameLength = 256;
+	uc.lpszUrlPath = path;
+	uc.dwUrlPathLength = 2048;
+	wchar_t extra[2048] = {};
+	uc.lpszExtraInfo = extra;
+	uc.dwExtraInfoLength = 2048;
+	if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc))
+		return std::string();
+	std::wstring full = std::wstring(path) + extra;
+
+	std::string body;
+	HINTERNET ses = WinHttpOpen(L"ICU.Live OBS/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+				    WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!ses)
+		return body;
+	if (cancel)
+		cancel->store(ses);
+	WinHttpSetTimeouts(ses, 3000, 3000, 3000, 5000);
+	HINTERNET con = WinHttpConnect(ses, host, uc.nPort, 0);
+	HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", full.c_str(), nullptr, WINHTTP_NO_REFERER,
+						 WINHTTP_DEFAULT_ACCEPT_TYPES,
+						 uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+			    : nullptr;
+	// Con la clave no se siguen redirecciones: WinHTTP reenviaría la cabecera a otro servidor
+	if (req && !api_key.empty()) {
+		DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+		WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
+	}
+	// La clave va en una cabecera, no en la URL: así no queda en los registros del servidor ni de proxies
+	std::wstring headers = api_key.empty() ? L"" : to_wide("X-API-Key: " + api_key + "\r\n");
+	if (req &&
+	    WinHttpSendRequest(req, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+			       headers.empty() ? 0 : (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+	    WinHttpReceiveResponse(req, nullptr)) {
+		DWORD code = 0, len = sizeof(code);
+		WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+				    &code, &len, WINHTTP_NO_HEADER_INDEX);
+		status = (int)code;
+		DWORD ra = 0;
+		len = sizeof(ra);
+		if (WinHttpQueryHeaders(req, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+					WINHTTP_HEADER_NAME_BY_INDEX, &ra, &len, WINHTTP_NO_HEADER_INDEX))
+			retry_after = (int)ra;
+		DWORD avail = 0;
+		while (WinHttpQueryDataAvailable(req, &avail) && avail) {
+			std::string chunk(avail, '\0');
+			DWORD got = 0;
+			if (!WinHttpReadData(req, &chunk[0], avail, &got) || !got)
+				break;
+			body.append(chunk.data(), got);
+			if (body.size() > 4 * 1024 * 1024)
+				break;
+		}
+	}
+	if (req)
+		WinHttpCloseHandle(req);
+	if (con)
+		WinHttpCloseHandle(con);
+	// Si la sesión ya la cerró otro hilo (cancelación), no se vuelve a cerrar
+	HINTERNET mine = cancel ? cancel->exchange(nullptr) : ses;
+	if (mine)
+		WinHttpCloseHandle(mine);
+	return body;
+}
+
+// format=vmix devuelve [ { "columna": valor, … } ]: una sola fila plana
+// Devuelve false si la respuesta no es la esperada; «[]» (sin fila) es válida y no trae campos.
+static bool parse_row(const std::string &endpoint, const std::string &body, DataMap &out)
+{
+	size_t first = body.find_first_not_of(" \t\r\n");
+	if (first == std::string::npos || body[first] != '[')
+		return false;
+	size_t a = body.find('{'), b = body.rfind('}');
+	if (a == std::string::npos || b == std::string::npos || b < a)
+		return body.find(']', first) != std::string::npos;
+	obs_data_t *row = obs_data_create_from_json(body.substr(a, b - a + 1).c_str());
+	if (!row)
+		return false;
+	for (obs_data_item_t *it = obs_data_first(row); it; obs_data_item_next(&it)) {
+		std::string key = endpoint + "." + obs_data_item_get_name(it);
+		switch (obs_data_item_gettype(it)) {
+		case OBS_DATA_STRING:
+			out[key] = obs_data_item_get_string(it);
+			break;
+		case OBS_DATA_BOOLEAN:
+			out[key] = obs_data_item_get_bool(it) ? "true" : "false";
+			break;
+		case OBS_DATA_NUMBER:
+			if (obs_data_item_numtype(it) == OBS_DATA_NUM_INT)
+				out[key] = std::to_string(obs_data_item_get_int(it));
+			else {
+				char buf[64];
+				snprintf(buf, sizeof(buf), "%.15g", obs_data_item_get_double(it));
+				out[key] = buf;
+			}
+			break;
+		default:
+			out[key] = "";
+		}
+	}
+	obs_data_release(row);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Claves: no se guardan en la colección de escenas (que se exporta y se comparte) sino cifradas con DPAPI, para el
+// usuario de Windows, en la configuración del plugin (plugin_config/icu-live/keys.json). La fuente guarda solo una
+// referencia («key_ref») y los últimos 4 caracteres para mostrarlos.
+
+static std::mutex keys_lock;
+
+static std::string keys_file()
+{
+	char *p = obs_module_config_path("keys.json");
+	std::string out = p ? p : "";
+	bfree(p);
+	return out;
+}
+
+static std::string b64(const BYTE *d, DWORD n)
+{
+	DWORD len = 0;
+	CryptBinaryToStringA(d, n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &len);
+	std::string out(len, '\0');
+	CryptBinaryToStringA(d, n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, &out[0], &len);
+	out.resize(len);
+	return out;
+}
+
+static std::vector<BYTE> unb64(const std::string &s)
+{
+	DWORD len = 0;
+	CryptStringToBinaryA(s.c_str(), (DWORD)s.size(), CRYPT_STRING_BASE64, nullptr, &len, nullptr, nullptr);
+	std::vector<BYTE> out(len);
+	if (!len || !CryptStringToBinaryA(s.c_str(), (DWORD)s.size(), CRYPT_STRING_BASE64, out.data(), &len, nullptr,
+					  nullptr))
+		return {};
+	out.resize(len);
+	return out;
+}
+
+static std::string new_key_ref()
+{
+	std::random_device rd;
+	char buf[33];
+	for (int i = 0; i < 4; i++)
+		snprintf(buf + i * 8, 9, "%08x", (unsigned)rd());
+	return buf;
+}
+
+static bool store_key(const std::string &ref, const std::string &key)
+{
+	DATA_BLOB in = {(DWORD)key.size(), (BYTE *)key.data()}, out = {};
+	if (!CryptProtectData(&in, L"ICU.Live", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return false;
+	std::string enc = b64(out.pbData, out.cbData);
+	LocalFree(out.pbData);
+	std::lock_guard<std::mutex> g(keys_lock);
+	std::string path = keys_file();
+	if (path.empty())
+		return false;
+	std::string dir = path.substr(0, path.find_last_of("/\\"));
+	os_mkdirs(dir.c_str());
+	obs_data_t *all = obs_data_create_from_json_file_safe(path.c_str(), "bak");
+	if (!all)
+		all = obs_data_create();
+	obs_data_set_string(all, ref.c_str(), enc.c_str());
+	bool ok = obs_data_save_json_safe(all, path.c_str(), "tmp", "bak");
+	obs_data_release(all);
+	return ok;
+}
+
+static std::string load_key(const std::string &ref)
+{
+	if (ref.empty())
+		return "";
+	std::string enc;
+	{
+		std::lock_guard<std::mutex> g(keys_lock);
+		obs_data_t *all = obs_data_create_from_json_file_safe(keys_file().c_str(), "bak");
+		if (!all)
+			return "";
+		enc = obs_data_get_string(all, ref.c_str());
+		obs_data_release(all);
+	}
+	std::vector<BYTE> raw = unb64(enc);
+	if (raw.empty())
+		return "";
+	DATA_BLOB in = {(DWORD)raw.size(), raw.data()}, out = {};
+	if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return ""; // cifrada por otro usuario u otra PC
+	std::string key((const char *)out.pbData, out.cbData);
+	SecureZeroMemory(out.pbData, out.cbData);
+	LocalFree(out.pbData);
+	return key;
+}
+
+// Solo https://cdn.icu.live (puerto 443, sin usuario, consulta ni fragmento): la clave no sale hacia otro lado.
+// Se analiza con WinHttpCrackUrl, el mismo que usa la consulta, para que no haya diferencias de interpretación.
+static bool base_allowed(const std::string &base)
+{
+	if (base.compare(0, 8, "https://") != 0 || base.size() > 500 ||
+	    base.find_first_of("?#@\\ \t\r\n") != std::string::npos)
+		return false;
+	std::wstring w = to_wide(base);
+	URL_COMPONENTS uc = {};
+	uc.dwStructSize = sizeof(uc);
+	wchar_t host[256];
+	uc.lpszHostName = host;
+	uc.dwHostNameLength = 256;
+	uc.dwUserNameLength = (DWORD)-1;
+	uc.dwPasswordLength = (DWORD)-1;
+	uc.dwUrlPathLength = (DWORD)-1;
+	uc.dwExtraInfoLength = (DWORD)-1;
+	if (!WinHttpCrackUrl(w.c_str(), 0, 0, &uc))
+		return false;
+	if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.nPort != 443 || uc.dwUserNameLength || uc.dwPasswordLength ||
+	    uc.dwExtraInfoLength)
+		return false;
+	return _wcsicmp(host, L"cdn.icu.live") == 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Caché compartida: varias fuentes con la misma clave y la misma parte hacen una sola consulta por ciclo, y ante
+// errores (429, 5xx, sin conexión) se espera cada vez más (5 s, 10 s… hasta 60 s, o lo que diga Retry-After).
+
+struct CacheEntry {
+	std::timed_mutex fetch; // una fuente consulta; las demás esperan y usan el resultado
+	std::mutex m;
+	DataMap fields;
+	bool has = false;
+	uint64_t ok_at = 0, tried_at = 0, blocked_until = 0; // os_gettime_ns
+	int backoff_s = 0;
+	std::string err;
+};
+
+static std::mutex cache_lock;
+static std::map<std::string, std::shared_ptr<CacheEntry>> cache; // base \n clave \n parte
+
+static std::shared_ptr<CacheEntry> cache_entry(const std::string &base, const std::string &key, const std::string &ep)
+{
+	std::lock_guard<std::mutex> g(cache_lock);
+	auto &e = cache[base + "\n" + key + "\n" + ep];
+	if (!e)
+		e = std::make_shared<CacheEntry>();
+	return e;
+}
+
+static void fetch_shared(const std::string &base, const std::string &key, const std::string &ep, int interval_s,
+			 std::atomic<HINTERNET> *cancel, const std::atomic<bool> &stop)
+{
+	auto e = cache_entry(base, key, ep);
+	while (!e->fetch.try_lock_for(std::chrono::milliseconds(100)))
+		if (stop)
+			return;
+	std::lock_guard<std::timed_mutex> f(e->fetch, std::adopt_lock);
+	uint64_t now = os_gettime_ns();
+	{
+		std::lock_guard<std::mutex> g(e->m);
+		if (e->tried_at && now - e->tried_at < (uint64_t)interval_s * 900000000ULL)
+			return; // otra fuente ya consultó en este ciclo
+		if (now < e->blocked_until)
+			return;
+	}
+	int code = 0, retry_after = 0;
+	std::string body = http_get(base + ep + "?format=vmix", key, code, retry_after, cancel);
+	if (stop)
+		return; // cancelado al cerrar: no cuenta como error
+	DataMap fresh;
+	std::lock_guard<std::mutex> g(e->m);
+	e->tried_at = now;
+	if (code == 200 && parse_row(ep, body, fresh)) {
+		e->fields.swap(fresh); // reemplaza todos los campos de la parte: lo que no vino ya no está
+		e->has = true;
+		e->ok_at = now;
+		e->backoff_s = 0;
+		e->err.clear();
+		return;
+	}
+	if (code == 200)
+		e->err = ep + ": respuesta no válida";
+	else if (code == 401)
+		e->err = "La clave no es válida";
+	else if (code == 403)
+		e->err = ep + ": la clave no tiene permiso para esta parte";
+	else if (code == 429)
+		e->err = "Demasiadas consultas con esta clave: se espera y se reintenta";
+	else
+		e->err = ep + ": " + (code ? "error " + std::to_string(code) : "sin conexión");
+	int wait = 0;
+	if (code == 0 || code == 200 || code == 429 || code >= 500) {
+		e->backoff_s = e->backoff_s ? (e->backoff_s * 2 > 60 ? 60 : e->backoff_s * 2) : 5;
+		wait = e->backoff_s;
+		if (retry_after > wait)
+			wait = retry_after > 300 ? 300 : retry_after;
+	} else if (code == 401 || code == 403 || code == 404) {
+		wait = 30; // no tiene sentido insistir cada pocos segundos
+	}
+	e->blocked_until = now + (uint64_t)wait * 1000000000ULL;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Placa
+
+struct Element {
+	bool is_text = false, is_image = false, is_shape = false;
+	std::string sig; // el elemento tal como vino en el diseño: si no cambia, se conserva lo dibujado
+	// Forma (importada de un GT): rect, ellipse o triangle, con degradado y borde opcionales
+	std::string kind = "rect";
+	std::vector<std::pair<float, uint32_t>> gradient;
+	float gx0 = 0.5f, gy0 = 0, gx1 = 0.5f, gy1 = 1;
+	uint32_t stroke = 0;
+	float stroke_w = 0;
+	float crop_l = 0, crop_t = 0, crop_r = 1, crop_b = 1; // parte visible de la forma, en fracciones
+	std::string valign = "center", fit = "cover";
+	// Imagen: dirección (con marcadores) y si se recorta en círculo
+	std::string src;
+	bool round = false;
+	// Barra: el ancho (o alto) sigue un campo; fill_max es el 100 %
+	std::string fill, fill_dir = "x";
+	double fill_max = 100;
+	float fill_now = -1; // lo que se ve, va llegando de a poco al valor nuevo
+	float x = 0, y = 0, w = 0, h = 0;
+	uint32_t argb = 0xFFFFFFFF;
+	std::string text, font = "Segoe UI", align = "left", show_if;
+	int size = 32;
+	bool bold = false, wrap = false;
+	// Solo textos: lo que se ve, los píxeles dibujados (BGRA) y su textura
+	std::string shown;
+	bool rendered = false;
+	std::vector<uint8_t> pixels;
+	bool dirty = false;
+	gs_texture_t *tex = nullptr;
+	float alpha = -1; // opacidad que se ve (fundido); -1 = todavía no se dibujó
+};
+
+static uint32_t parse_color(const char *s, uint32_t def)
+{
+	if (!s || *s != '#')
+		return def;
+	std::string h(s + 1);
+	if (h.size() == 6)
+		h = "FF" + h;
+	if (h.size() != 8)
+		return def;
+	return (uint32_t)strtoul(h.c_str(), nullptr, 16);
+}
+
+static std::string thousands(const std::string &v)
+{
+	size_t i = 0;
+	std::string sign;
+	if (!v.empty() && v[0] == '-') {
+		sign = "-";
+		i = 1;
+	}
+	std::string digits = v.substr(i);
+	if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos)
+		return v;
+	std::string out;
+	int n = 0;
+	for (size_t k = digits.size(); k-- > 0;) {
+		out.insert(out.begin(), digits[k]);
+		if (++n % 3 == 0 && k > 0)
+			out.insert(out.begin(), '.');
+	}
+	return sign + out;
+}
+
+static bool truthy(const std::string &v)
+{
+	return !v.empty() && v != "false" && v != "0";
+}
+
+// Reemplaza los {parte.campo[:n]}; any_value dice si algún marcador trajo algo
+static std::string fill(const std::string &tpl, const DataMap &data, bool &has_marker, bool &any_value)
+{
+	std::string out;
+	has_marker = any_value = false;
+	for (size_t i = 0; i < tpl.size();) {
+		if (tpl[i] == '{') {
+			size_t j = tpl.find('}', i);
+			if (j != std::string::npos) {
+				std::string key = tpl.substr(i + 1, j - i - 1);
+				bool num = false;
+				if (key.size() > 2 && key.compare(key.size() - 2, 2, ":n") == 0) {
+					num = true;
+					key.resize(key.size() - 2);
+				}
+				if (key.find('.') != std::string::npos) {
+					has_marker = true;
+					auto it = data.find(key);
+					std::string v = it == data.end() ? "" : it->second;
+					if (!v.empty())
+						any_value = true;
+					out += num ? thousands(v) : v;
+					i = j + 1;
+					continue;
+				}
+			}
+		}
+		out += tpl[i++];
+	}
+	return out;
+}
+
+static void collect_endpoints(const std::string &s, std::set<std::string> &eps)
+{
+	for (size_t i = 0; (i = s.find('{', i)) != std::string::npos; i++) {
+		size_t dot = s.find('.', i), end = s.find('}', i);
+		if (dot == std::string::npos || end == std::string::npos || dot > end)
+			continue;
+		std::string ep = s.substr(i + 1, dot - i - 1);
+		// Solo las partes que tiene la API: un diseño ajeno no puede hacer consultas a otras rutas con la clave
+		static const std::set<std::string> known = {"channel", "chat", "polls", "tools", "schedule", "participation"};
+		if (known.count(ep))
+			eps.insert(ep);
+	}
+}
+
+// Datos frecuentes para el elemento suelto: {parte.campo}, nombre que se ve
+static const char *SINGLE_FIELDS[][2] = {
+	{"{channel.viewers:n}", "Canal: espectadores"},
+	{"{channel.likes:n}", "Canal: me gusta"},
+	{"{channel.rank_position}", "Canal: puesto"},
+	{"{channel.program}", "Canal: programa"},
+	{"{channel.status_text}", "Canal: estado (En vivo…)"},
+	{"{chat.messages_1_author}", "Chat: autor del último mensaje"},
+	{"{chat.messages_1_text}", "Chat: último mensaje"},
+	{"{polls.poll_question}", "Encuesta: pregunta"},
+	{"{polls.poll_votes:n}", "Encuesta: votos"},
+	{"{tools.goal_label}", "Meta: nombre"},
+	{"{tools.goal_current:n}", "Meta: valor actual"},
+	{"{tools.goal_target:n}", "Meta: objetivo"},
+	{"{tools.goal_pct}", "Meta: porcentaje"},
+	{"{tools.featured_author}", "Destacado: autor"},
+	{"{tools.featured_text}", "Destacado: mensaje"},
+};
+
+static std::string hex_argb(uint32_t abgr)
+{
+	// Los colores de OBS vienen como 0xAABBGGRR; el diseño usa #AARRGGBB
+	char buf[16];
+	snprintf(buf, sizeof(buf), "#%02X%02X%02X%02X", (abgr >> 24) & 0xFF, abgr & 0xFF, (abgr >> 8) & 0xFF,
+		 (abgr >> 16) & 0xFF);
+	return buf;
+}
+
+// Arma el diseño de un elemento suelto: un texto (y un fondo si tiene color) del tamaño elegido
+static std::string single_layout(obs_data_t *settings)
+{
+	int w = (int)obs_data_get_int(settings, "single_w"), h = (int)obs_data_get_int(settings, "single_h");
+	w = w < 1 ? 1 : (w > 7680 ? 7680 : w);
+	h = h < 1 ? 1 : (h > 4320 ? 4320 : h);
+	obs_data_t *font = obs_data_get_obj(settings, "single_font");
+	std::string face = font ? obs_data_get_string(font, "face") : "";
+	int size = font ? (int)obs_data_get_int(font, "size") : 0;
+	bool bold = font && (obs_data_get_int(font, "flags") & 1);
+	obs_data_release(font);
+
+	obs_data_t *root = obs_data_create();
+	obs_data_set_int(root, "width", w);
+	obs_data_set_int(root, "height", h);
+	obs_data_set_string(root, "show_if", obs_data_get_string(settings, "single_show_if"));
+	obs_data_array_t *arr = obs_data_array_create();
+	uint32_t bg = (uint32_t)obs_data_get_int(settings, "single_bg");
+	if (bg >> 24) {
+		obs_data_t *r = obs_data_create();
+		obs_data_set_string(r, "type", "rect");
+		obs_data_set_int(r, "w", w);
+		obs_data_set_int(r, "h", h);
+		obs_data_set_string(r, "color", hex_argb(bg).c_str());
+		obs_data_array_push_back(arr, r);
+		obs_data_release(r);
+	}
+	int pad = (int)obs_data_get_int(settings, "single_pad");
+	if (pad * 2 >= w)
+		pad = 0;
+	obs_data_t *t = obs_data_create();
+	obs_data_set_string(t, "type", "text");
+	obs_data_set_int(t, "x", pad);
+	obs_data_set_int(t, "w", w - pad * 2);
+	obs_data_set_int(t, "h", h);
+	obs_data_set_string(t, "text", obs_data_get_string(settings, "single_text"));
+	obs_data_set_string(t, "font", face.empty() ? "Segoe UI" : face.c_str());
+	obs_data_set_int(t, "size", size > 0 ? size : 48);
+	obs_data_set_bool(t, "bold", bold);
+	obs_data_set_bool(t, "wrap", obs_data_get_bool(settings, "single_wrap"));
+	obs_data_set_string(t, "align", obs_data_get_string(settings, "single_align"));
+	obs_data_set_string(t, "color", hex_argb((uint32_t)obs_data_get_int(settings, "single_color")).c_str());
+	obs_data_array_push_back(arr, t);
+	obs_data_release(t);
+	obs_data_set_array(root, "elements", arr);
+	obs_data_array_release(arr);
+	std::string json = obs_data_get_json(root);
+	obs_data_release(root);
+	return json;
+}
+
+// Dibuja un texto con DirectWrite en un mapa de bits BGRA (alfa sin premultiplicar), del tamaño del elemento
+struct TextRenderer {
+	Microsoft::WRL::ComPtr<ID2D1Factory> d2d;
+	Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
+	Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+	bool ok = false;
+
+	TextRenderer()
+	{
+		ok = SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())) &&
+		     SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+						   reinterpret_cast<IUnknown **>(dwrite.GetAddressOf()))) &&
+		     SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+						IID_PPV_ARGS(wic.GetAddressOf())));
+	}
+
+	bool draw(const Element &e, const std::string &text, std::vector<uint8_t> &out)
+	{
+		UINT w = (UINT)e.w, h = (UINT)e.h;
+		if (!ok || !w || !h)
+			return false;
+		Microsoft::WRL::ComPtr<IWICBitmap> bmp;
+		if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bmp.GetAddressOf())))
+			return false;
+		D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+			D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+		Microsoft::WRL::ComPtr<ID2D1RenderTarget> rt;
+		if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, rt.GetAddressOf())))
+			return false;
+		std::wstring wtext = to_wide(text);
+		// Si el texto no entra en la caja, se achica la letra hasta que entre (nunca se corta)
+		Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+		float size = (float)e.size;
+		for (int tries = 0; tries < 6; tries++) {
+			Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
+			std::wstring face = to_wide(e.font);
+			if (FAILED(dwrite->CreateTextFormat(face.c_str(), nullptr,
+							    e.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+							    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"es-ar",
+							    fmt.GetAddressOf())))
+				return false;
+			fmt->SetTextAlignment(e.align == "right"    ? DWRITE_TEXT_ALIGNMENT_TRAILING
+					      : e.align == "center" ? DWRITE_TEXT_ALIGNMENT_CENTER
+								    : DWRITE_TEXT_ALIGNMENT_LEADING);
+			fmt->SetParagraphAlignment(e.valign == "top"      ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+						   : e.valign == "bottom" ? DWRITE_PARAGRAPH_ALIGNMENT_FAR
+									  : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+			fmt->SetWordWrapping(e.wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+			layout.Reset();
+			if (FAILED(dwrite->CreateTextLayout(wtext.c_str(), (UINT32)wtext.size(), fmt.Get(), (float)w,
+							    (float)h, layout.GetAddressOf())))
+				return false;
+			DWRITE_TEXT_METRICS m;
+			if (FAILED(layout->GetMetrics(&m)))
+				break;
+			float fx = m.widthIncludingTrailingWhitespace > w ? w / m.widthIncludingTrailingWhitespace : 1.0f;
+			float fy = m.height > h ? h / m.height : 1.0f;
+			float f = fx < fy ? fx : fy;
+			if (f >= 1.0f || size <= 8.0f)
+				break;
+			size = size * f * 0.98f;
+			if (size < 8.0f)
+				size = 8.0f;
+		}
+		Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+		D2D1_COLOR_F c = {((e.argb >> 16) & 0xFF) / 255.0f, ((e.argb >> 8) & 0xFF) / 255.0f, (e.argb & 0xFF) / 255.0f,
+				  ((e.argb >> 24) & 0xFF) / 255.0f};
+		rt->CreateSolidColorBrush(c, brush.GetAddressOf());
+		rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+		rt->BeginDraw();
+		rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+		// ENABLE_COLOR_FONT: emojis de color; DirectWrite busca solo otra fuente para lo que no tenga la elegida
+		rt->DrawTextLayout(D2D1::Point2F(0, 0), layout.Get(), brush.Get(),
+				   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		if (FAILED(rt->EndDraw()))
+			return false;
+		WICRect r = {0, 0, (INT)w, (INT)h};
+		out.assign((size_t)w * h * 4, 0);
+		if (FAILED(bmp->CopyPixels(&r, w * 4, (UINT)out.size(), out.data())))
+			return false;
+		// Queda con alfa premultiplicado: se dibuja con ONE / INVSRCALPHA
+		return true;
+	}
+
+	// Forma con Direct2D: rectángulo, elipse o triángulo, color liso o degradado, con borde
+	bool draw_shape(const Element &e, std::vector<uint8_t> &out)
+	{
+		UINT w = (UINT)e.w, h = (UINT)e.h;
+		if (!ok || !w || !h)
+			return false;
+		Microsoft::WRL::ComPtr<IWICBitmap> bmp;
+		if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bmp.GetAddressOf())))
+			return false;
+		D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+			D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+		Microsoft::WRL::ComPtr<ID2D1RenderTarget> rt;
+		if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, rt.GetAddressOf())))
+			return false;
+		auto col = [](uint32_t argb) {
+			return D2D1_COLOR_F{((argb >> 16) & 0xFF) / 255.0f, ((argb >> 8) & 0xFF) / 255.0f, (argb & 0xFF) / 255.0f,
+					    ((argb >> 24) & 0xFF) / 255.0f};
+		};
+		Microsoft::WRL::ComPtr<ID2D1Brush> fillb;
+		if (e.gradient.size() >= 2) {
+			std::vector<D2D1_GRADIENT_STOP> stops;
+			for (auto &g : e.gradient)
+				stops.push_back({g.first, col(g.second)});
+			Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> coll;
+			Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> lg;
+			if (SUCCEEDED(rt->CreateGradientStopCollection(stops.data(), (UINT32)stops.size(), coll.GetAddressOf())) &&
+			    SUCCEEDED(rt->CreateLinearGradientBrush(
+				    D2D1::LinearGradientBrushProperties(D2D1::Point2F(e.gx0 * w, e.gy0 * h),
+									D2D1::Point2F(e.gx1 * w, e.gy1 * h)),
+				    coll.Get(), lg.GetAddressOf())))
+				fillb = lg;
+		}
+		if (!fillb) {
+			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> sb;
+			rt->CreateSolidColorBrush(e.gradient.size() == 1 ? col(e.gradient[0].second) : col(e.argb),
+						  sb.GetAddressOf());
+			fillb = sb;
+		}
+		Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> strokeb;
+		if (e.stroke_w > 0 && (e.stroke >> 24))
+			rt->CreateSolidColorBrush(col(e.stroke), strokeb.GetAddressOf());
+		float sw = strokeb ? e.stroke_w : 0, in = sw / 2;
+		rt->BeginDraw();
+		rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+		if (e.kind == "ellipse") {
+			D2D1_ELLIPSE el = D2D1::Ellipse(D2D1::Point2F(w / 2.0f, h / 2.0f), w / 2.0f - in, h / 2.0f - in);
+			rt->FillEllipse(el, fillb.Get());
+			if (strokeb)
+				rt->DrawEllipse(el, strokeb.Get(), sw);
+		} else if (e.kind == "triangle") {
+			Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+			Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+			if (SUCCEEDED(d2d->CreatePathGeometry(geo.GetAddressOf())) && SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
+				sink->BeginFigure(D2D1::Point2F(w / 2.0f, in), D2D1_FIGURE_BEGIN_FILLED);
+				sink->AddLine(D2D1::Point2F(w - in, h - in));
+				sink->AddLine(D2D1::Point2F(in, h - in));
+				sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+				sink->Close();
+				rt->FillGeometry(geo.Get(), fillb.Get());
+				if (strokeb)
+					rt->DrawGeometry(geo.Get(), strokeb.Get(), sw);
+			}
+		} else {
+			D2D1_RECT_F r = D2D1::RectF(in, in, w - in, h - in);
+			rt->FillRectangle(r, fillb.Get());
+			if (strokeb)
+				rt->DrawRectangle(r, strokeb.Get(), sw);
+		}
+		if (FAILED(rt->EndDraw()))
+			return false;
+		WICRect wr = {0, 0, (INT)w, (INT)h};
+		out.assign((size_t)w * h * 4, 0);
+		if (FAILED(bmp->CopyPixels(&wr, w * 4, (UINT)out.size(), out.data())))
+			return false;
+		if (e.crop_l > 0 || e.crop_t > 0 || e.crop_r < 1 || e.crop_b < 1) {
+			UINT x0 = (UINT)(e.crop_l * w), x1 = (UINT)(e.crop_r * w), y0 = (UINT)(e.crop_t * h), y1 = (UINT)(e.crop_b * h);
+			for (UINT y = 0; y < h; y++)
+				for (UINT x = 0; x < w; x++)
+					if (x < x0 || x >= x1 || y < y0 || y >= y1)
+						memset(&out[((size_t)y * w + x) * 4], 0, 4);
+		}
+		return true;
+	}
+
+	// Decodifica la imagen (WIC), la recorta para llenar la caja sin deformarla y, si se pide, en círculo
+	bool draw_image(const Element &e, const std::vector<BYTE> &bytes, std::vector<uint8_t> &out)
+	{
+		UINT w = (UINT)e.w, h = (UINT)e.h;
+		if (!ok || !w || !h || bytes.empty())
+			return false;
+		Microsoft::WRL::ComPtr<IStream> st;
+		st.Attach(SHCreateMemStream(bytes.data(), (UINT)bytes.size()));
+		if (!st)
+			return false;
+		Microsoft::WRL::ComPtr<IWICBitmapDecoder> dec;
+		Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+		if (FAILED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
+							dec.GetAddressOf())) ||
+		    FAILED(dec->GetFrame(0, frame.GetAddressOf())))
+			return false;
+		UINT iw = 0, ih = 0;
+		frame->GetSize(&iw, &ih);
+		if (!iw || !ih || iw > 8192 || ih > 8192)
+			return false;
+		bool contain = e.fit == "contain";
+		double sc = ((double)w / iw > (double)h / ih) != contain ? (double)w / iw : (double)h / ih;
+		UINT sw = (UINT)ceil(iw * sc), sh = (UINT)ceil(ih * sc);
+		if (contain) {
+			// Entera dentro de la caja, centrada, con el resto transparente
+			if (sw > w)
+				sw = w;
+			if (sh > h)
+				sh = h;
+			if (!sw || !sh)
+				return false;
+			Microsoft::WRL::ComPtr<IWICFormatConverter> cc;
+			Microsoft::WRL::ComPtr<IWICBitmapScaler> ss;
+			if (FAILED(wic->CreateFormatConverter(cc.GetAddressOf())) ||
+			    FAILED(cc->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+						  0, WICBitmapPaletteTypeCustom)) ||
+			    FAILED(wic->CreateBitmapScaler(ss.GetAddressOf())) ||
+			    FAILED(ss->Initialize(cc.Get(), sw, sh, WICBitmapInterpolationModeHighQualityCubic)))
+				return false;
+			std::vector<uint8_t> tmp((size_t)sw * sh * 4);
+			if (FAILED(ss->CopyPixels(nullptr, sw * 4, (UINT)tmp.size(), tmp.data())))
+				return false;
+			out.assign((size_t)w * h * 4, 0);
+			UINT ox = (w - sw) / 2, oy = (h - sh) / 2;
+			for (UINT y = 0; y < sh; y++)
+				memcpy(&out[((size_t)(y + oy) * w + ox) * 4], &tmp[(size_t)y * sw * 4], (size_t)sw * 4);
+			return true;
+		}
+		if (sw < w)
+			sw = w;
+		if (sh < h)
+			sh = h;
+		Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+		Microsoft::WRL::ComPtr<IWICBitmapScaler> scaler;
+		Microsoft::WRL::ComPtr<IWICBitmapClipper> clip;
+		if (FAILED(wic->CreateFormatConverter(conv.GetAddressOf())) ||
+		    FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+					    WICBitmapPaletteTypeCustom)) ||
+		    FAILED(wic->CreateBitmapScaler(scaler.GetAddressOf())) ||
+		    FAILED(scaler->Initialize(conv.Get(), sw, sh, WICBitmapInterpolationModeHighQualityCubic)) ||
+		    FAILED(wic->CreateBitmapClipper(clip.GetAddressOf())))
+			return false;
+		WICRect r = {(INT)(sw - w) / 2, (INT)(sh - h) / 2, (INT)w, (INT)h};
+		if (FAILED(clip->Initialize(scaler.Get(), &r)))
+			return false;
+		out.assign((size_t)w * h * 4, 0);
+		if (FAILED(clip->CopyPixels(nullptr, w * 4, (UINT)out.size(), out.data())))
+			return false;
+		if (e.round) {
+			// Círculo con borde suave: como está premultiplicado, se escalan los 4 canales
+			double cx = w / 2.0, cy = h / 2.0, rad = (w < h ? w : h) / 2.0;
+			for (UINT y = 0; y < h; y++)
+				for (UINT x = 0; x < w; x++) {
+					double d = sqrt((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy));
+					double cov = rad - d + 0.5;
+					if (cov >= 1)
+						continue;
+					uint8_t *px = &out[((size_t)y * w + x) * 4];
+					for (int k = 0; k < 4; k++)
+						px[k] = cov <= 0 ? 0 : (uint8_t)(px[k] * cov);
+				}
+		}
+		return true;
+	}
+};
+
+// Descargas de imágenes (fotos del chat, del destacado): se guardan por dirección; una que falla se reintenta al
+// minuto. Sin la clave de la consulta y solo https.
+// Imágenes de internet: nada de direcciones IP escritas a mano ni nombres locales (la red de la casa o del estudio)
+static bool public_image_host(const std::string &url)
+{
+	size_t a = 8, b = url.find_first_of("/?#", a);
+	std::string host = url.substr(a, b == std::string::npos ? std::string::npos : b - a);
+	for (auto &c : host)
+		c = (char)tolower((unsigned char)c);
+	if (host.empty() || host.find_first_of("@:[]\\") != std::string::npos)
+		return false;
+	if (host.find('.') == std::string::npos || host == "localhost" || host.size() > 253)
+		return false;
+	const char *bad[] = {".localhost", ".local", ".lan", ".home", ".internal", ".corp", ".intranet"};
+	for (auto *s : bad) {
+		size_t n = strlen(s);
+		if (host.size() >= n && host.compare(host.size() - n, n, s) == 0)
+			return false;
+	}
+	// Una IP escrita a mano (solo números y puntos) no se acepta
+	return host.find_first_not_of("0123456789.") != std::string::npos;
+}
+
+struct ImageBytes {
+	std::vector<BYTE> bytes;
+	bool ok = false;
+	uint64_t at = 0;
+};
+static std::mutex images_lock;
+static std::map<std::string, ImageBytes> images;
+
+static bool image_bytes(const std::string &url, std::vector<BYTE> &out, std::atomic<HINTERNET> *cancel)
+{
+	if (url.compare(0, 6, "local:") == 0)
+		return gt_read_local_image(url.substr(6), out);
+	if (url.compare(0, 8, "https://") != 0 || url.size() > 2000 || !public_image_host(url))
+		return false;
+	uint64_t now = os_gettime_ns();
+	{
+		std::lock_guard<std::mutex> g(images_lock);
+		auto it = images.find(url);
+		if (it != images.end() && (it->second.ok || now - it->second.at < 60000000000ULL)) {
+			out = it->second.bytes;
+			return it->second.ok;
+		}
+	}
+	int code = 0, ra = 0;
+	std::string body = http_get(url, "", code, ra, cancel);
+	ImageBytes ib;
+	ib.ok = code == 200 && !body.empty() && body.size() < 4 * 1024 * 1024;
+	if (ib.ok)
+		ib.bytes.assign(body.begin(), body.end());
+	ib.at = now;
+	std::lock_guard<std::mutex> g(images_lock);
+	if (images.size() > 300)
+		images.clear();
+	images[url] = ib;
+	out = ib.bytes;
+	return ib.ok;
+}
+
+struct IcuSource {
+	obs_source_t *source = nullptr;
+
+	std::mutex lock; // placa, datos y píxeles
+	std::vector<Element> elements;
+	std::vector<gs_texture_t *> graveyard; // texturas de una placa anterior: se borran al dibujar
+	uint64_t layout_gen = 0;
+	std::string show_if;
+	std::atomic<uint32_t> width{1920}, height{1080};
+	uint64_t last_render = 0; // para animar las barras y los fundidos
+	float plate_alpha = 0;    // opacidad de toda la placa (fundido al aparecer y desaparecer)
+	float fade_s = 0.3f;      // duración del fundido; 0 = sin fundido
+	DataMap data;
+	bool has_data = false;  // alguna parte trajo datos recientes
+	bool uses_api = false;  // la placa usa datos de la API
+	std::string status = "Sin datos todavía", layout_error;
+
+	// Consulta y dibujo de textos en segundo plano
+	std::thread worker;
+	std::mutex wlock;
+	std::condition_variable wake;
+	std::atomic<bool> stop{false}, showing{false};
+	std::atomic<HINTERNET> cancel{nullptr};
+	std::string base, key;
+	std::set<std::string> endpoints;
+	int interval_s = 3, hide_after_s = 60;
+	uint64_t config_version = 0;
+
+	void fetch_loop();
+	void collect(const std::string &b, const std::string &k, const std::set<std::string> &eps, int hide_after);
+	void render_texts(TextRenderer &tr);
+	void apply(obs_data_t *settings);
+};
+
+// Junta en «data» lo que hay en la caché para las partes de la placa (sin consultar)
+void IcuSource::collect(const std::string &b, const std::string &k, const std::set<std::string> &eps, int hide_after)
+{
+	DataMap fresh;
+	std::string err;
+	bool any = false;
+	uint64_t now = os_gettime_ns();
+	for (const auto &ep : eps) {
+		auto e = cache_entry(b, k, ep);
+		std::lock_guard<std::mutex> g(e->m);
+		bool recent = e->has && (hide_after <= 0 || now - e->ok_at <= (uint64_t)hide_after * 1000000000ULL);
+		if (recent) {
+			fresh.insert(e->fields.begin(), e->fields.end());
+			any = true;
+		}
+		if (!e->err.empty())
+			err = e->err;
+	}
+	std::lock_guard<std::mutex> g(lock);
+	data.swap(fresh);
+	has_data = any;
+	uses_api = !eps.empty();
+	if (k.empty())
+		status = "Falta la clave de la consulta";
+	else if (eps.empty())
+		status = "La placa no usa datos de la API";
+	else if (!err.empty())
+		status = err;
+	else
+		status = any ? "Conectado" : "Sin datos todavía";
+}
+
+// Arma cada texto con los datos y redibuja los que cambiaron
+void IcuSource::render_texts(TextRenderer &tr)
+{
+	struct Job {
+		size_t index;
+		Element el;
+		std::string text;
+	};
+	std::vector<Job> jobs;
+	uint64_t gen;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		gen = layout_gen;
+		for (size_t i = 0; i < elements.size(); i++) {
+			const Element &e = elements[i];
+			if (!e.is_text && !e.is_image && !e.is_shape)
+				continue;
+			bool has_marker = false, any = false;
+			std::string t = e.is_shape ? std::string("forma") : fill(e.is_image ? e.src : e.text, data, has_marker, any);
+			if (has_marker && !any)
+				t.clear();
+			if (!e.rendered || t != e.shown)
+				jobs.push_back({i, e, t});
+		}
+	}
+	for (auto &j : jobs) {
+		std::vector<uint8_t> px;
+		if (j.el.is_shape) {
+			if (!tr.draw_shape(j.el, px))
+				px.clear();
+		} else if (j.el.is_image) {
+			std::vector<BYTE> bytes;
+			if (j.text.empty() || !image_bytes(j.text, bytes, &cancel) || !tr.draw_image(j.el, bytes, px))
+				px.clear();
+		} else if (!j.text.empty() && !tr.draw(j.el, j.text, px)) {
+			px.clear();
+		}
+		if (stop)
+			return;
+		std::lock_guard<std::mutex> g(lock);
+		if (layout_gen != gen)
+			return; // cambió la placa mientras se dibujaba: la próxima vuelta la toma
+		Element &e = elements[j.index];
+		e.shown = j.text;
+		e.rendered = true;
+		e.pixels.swap(px);
+		e.dirty = true;
+	}
+}
+
+void IcuSource::fetch_loop()
+{
+	HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	{
+		TextRenderer tr;
+		uint64_t last_cv = UINT64_MAX;
+		while (!stop) {
+			std::string b, k;
+			std::set<std::string> eps;
+			int every, hide_after;
+			uint64_t cv;
+			{
+				std::lock_guard<std::mutex> g(wlock);
+				b = base;
+				k = key;
+				eps = endpoints;
+				every = interval_s < 1 ? 1 : interval_s;
+				hide_after = hide_after_s;
+				cv = config_version;
+			}
+			try {
+				if (cv != last_cv) {
+					// Diseño o clave nueva: los textos se dibujan ya con lo que haya, sin esperar la consulta
+					collect(b, k, eps, hide_after);
+					render_texts(tr);
+					last_cv = cv;
+				}
+				// Solo consulta mientras la fuente se ve en algún lado (programa, vista previa o Propiedades)
+				if (!k.empty() && showing) {
+					for (const auto &ep : eps) {
+						if (stop)
+							break;
+						fetch_shared(b, k, ep, every, &cancel, stop);
+					}
+				}
+				if (stop)
+					break;
+				collect(b, k, eps, hide_after);
+				render_texts(tr);
+			} catch (...) {
+				std::lock_guard<std::mutex> g(lock);
+				status = "Error interno al armar la placa";
+			}
+			std::unique_lock<std::mutex> g(wlock);
+			wake.wait_for(g, std::chrono::seconds(every),
+				      [&] { return stop.load() || config_version != cv; });
+		}
+	}
+	if (SUCCEEDED(co))
+		CoUninitialize();
+}
+
+static std::string clean_key(const std::string &raw, bool &valid)
+{
+	size_t a = raw.find_first_not_of(" \t\r\n"), b = raw.find_last_not_of(" \t\r\n");
+	std::string k = a == std::string::npos ? "" : raw.substr(a, b - a + 1);
+	valid = k.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") ==
+		std::string::npos;
+	return valid ? k : "";
+}
+
+static float clampf(double v, double lo, double hi)
+{
+	return (float)(v < lo ? lo : (v > hi ? hi : v));
+}
+
+// Un elemento que no cambió conserva lo ya dibujado
+static bool same_drawing(const Element &a, const Element &b)
+{
+	return a.sig == b.sig && a.x == b.x && a.y == b.y;
+}
+
+// «{#}» en un elemento de un repetidor se cambia por el número de vuelta (1, 2, 3…)
+static std::string with_index(const char *s, const std::string &idx)
+{
+	std::string out = s ? s : "";
+	if (idx.empty())
+		return out;
+	for (size_t i; (i = out.find("{#}")) != std::string::npos;)
+		out.replace(i, 3, idx);
+	return out;
+}
+
+static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std::string &idx, std::vector<Element> &out,
+			   std::set<std::string> &eps, int depth)
+{
+	size_t n = arr ? obs_data_array_count(arr) : 0;
+	for (size_t i = 0; i < n && out.size() < 2000; i++) {
+		obs_data_t *o = obs_data_array_item(arr, i);
+		std::string type = obs_data_get_string(o, "type");
+		if (type == "repeat" && depth < 2) {
+			// Repetidor: los elementos de adentro se copian «count» veces, corridos dx/dy cada vez
+			int count = (int)clampf((double)obs_data_get_int(o, "count"), 0, 50);
+			float dx = clampf(obs_data_get_double(o, "dx"), -4096, 4096);
+			float dy = clampf(obs_data_get_double(o, "dy"), -4096, 4096);
+			float bx = ox + clampf(obs_data_get_double(o, "x"), -8192, 8192);
+			float by = oy + clampf(obs_data_get_double(o, "y"), -8192, 8192);
+			obs_data_array_t *inner = obs_data_get_array(o, "elements");
+			for (int k = 0; k < count; k++)
+				parse_elements(inner, bx + dx * k, by + dy * k, std::to_string(k + 1), out, eps, depth + 1);
+			obs_data_array_release(inner);
+			obs_data_release(o);
+			continue;
+		}
+		Element e;
+		e.sig = std::string(obs_data_get_json(o)) + "|" + idx;
+		e.is_text = type == "text";
+		e.is_image = type == "image";
+		e.is_shape = type == "shape";
+		e.x = ox + clampf(obs_data_get_double(o, "x"), -8192, 8192);
+		e.y = oy + clampf(obs_data_get_double(o, "y"), -8192, 8192);
+		e.w = (float)(int)clampf(obs_data_get_double(o, "w"), 0, 8192);
+		e.h = (float)(int)clampf(obs_data_get_double(o, "h"), 0, 8192);
+		e.argb = parse_color(obs_data_get_string(o, "color"), 0xFFFFFFFF);
+		e.show_if = with_index(obs_data_get_string(o, "show_if"), idx);
+		if (!e.show_if.empty())
+			collect_endpoints("{" + e.show_if + "}", eps);
+		if (e.is_text) {
+			e.text = with_index(obs_data_get_string(o, "text"), idx);
+			if (*obs_data_get_string(o, "font"))
+				e.font = obs_data_get_string(o, "font");
+			if (obs_data_has_user_value(o, "size"))
+				e.size = (int)clampf((double)obs_data_get_int(o, "size"), 4, 1000);
+			e.bold = obs_data_get_bool(o, "bold");
+			e.wrap = obs_data_get_bool(o, "wrap");
+			if (*obs_data_get_string(o, "align"))
+				e.align = obs_data_get_string(o, "align");
+			if (*obs_data_get_string(o, "valign"))
+				e.valign = obs_data_get_string(o, "valign");
+			collect_endpoints(e.text, eps);
+		} else if (e.is_image) {
+			e.src = with_index(obs_data_get_string(o, "src"), idx);
+			e.round = obs_data_get_bool(o, "round");
+			if (strcmp(obs_data_get_string(o, "fit"), "contain") == 0)
+				e.fit = "contain";
+			collect_endpoints(e.src, eps);
+		} else if (e.is_shape) {
+			if (*obs_data_get_string(o, "kind"))
+				e.kind = obs_data_get_string(o, "kind");
+			obs_data_array_t *g = obs_data_get_array(o, "gradient");
+			for (size_t k = 0; g && k < obs_data_array_count(g) && k < 32; k++) {
+				obs_data_t *st = obs_data_array_item(g, k);
+				e.gradient.push_back({(float)obs_data_get_double(st, "pos"),
+						      parse_color(obs_data_get_string(st, "color"), 0xFFFFFFFF)});
+				obs_data_release(st);
+			}
+			obs_data_array_release(g);
+			e.gx0 = (float)obs_data_get_double(o, "gx0");
+			e.gy0 = (float)obs_data_get_double(o, "gy0");
+			e.gx1 = (float)obs_data_get_double(o, "gx1");
+			e.gy1 = (float)obs_data_get_double(o, "gy1");
+			e.stroke = parse_color(obs_data_get_string(o, "stroke"), 0);
+			e.stroke_w = clampf(obs_data_get_double(o, "stroke_width"), 0, 200);
+			if (obs_data_has_user_value(o, "crop_r")) {
+				e.crop_l = clampf(obs_data_get_double(o, "crop_l"), 0, 1);
+				e.crop_t = clampf(obs_data_get_double(o, "crop_t"), 0, 1);
+				e.crop_r = clampf(obs_data_get_double(o, "crop_r"), 0, 1);
+				e.crop_b = clampf(obs_data_get_double(o, "crop_b"), 0, 1);
+			}
+		} else {
+			e.fill = with_index(obs_data_get_string(o, "fill"), idx);
+			if (!e.fill.empty()) {
+				collect_endpoints("{" + e.fill + "}", eps);
+				if (obs_data_has_user_value(o, "fill_max"))
+					e.fill_max = obs_data_get_double(o, "fill_max");
+				if (e.fill_max <= 0)
+					e.fill_max = 100;
+				if (strcmp(obs_data_get_string(o, "fill_dir"), "y") == 0)
+					e.fill_dir = "y";
+			}
+		}
+		// Tope de píxeles dibujados (textos, imágenes y formas): unos 64 millones en total, como 8 pantallas 4K.
+		// Un diseño ajeno con miles de cajas enormes no puede agotar la memoria
+		if (e.is_text || e.is_image || e.is_shape) {
+			double area = 0;
+			for (const auto &x : out)
+				if (x.is_text || x.is_image || x.is_shape)
+					area += (double)x.w * x.h;
+			if (area + (double)e.w * e.h > 64.0 * 1024 * 1024) {
+				obs_data_release(o);
+				continue;
+			}
+		}
+		out.push_back(std::move(e));
+		obs_data_release(o);
+	}
+}
+
+void IcuSource::apply(obs_data_t *settings)
+{
+	std::string layout = strcmp(obs_data_get_string(settings, "mode"), "single") == 0
+				     ? single_layout(settings)
+				     : std::string(obs_data_get_string(settings, "layout"));
+	obs_data_t *root = obs_data_create_from_json(layout.c_str());
+	std::vector<Element> next;
+	std::string sif;
+	uint32_t w = 1920, h = 1080;
+	std::set<std::string> eps;
+	if (root) {
+		w = (uint32_t)clampf((double)obs_data_get_int(root, "width"), 1, 8192);
+		h = (uint32_t)clampf((double)obs_data_get_int(root, "height"), 1, 8192);
+		sif = obs_data_get_string(root, "show_if");
+		collect_endpoints("{" + sif + "}", eps);
+		obs_data_array_t *arr = obs_data_get_array(root, "elements");
+		parse_elements(arr, 0, 0, "", next, eps, 0);
+		obs_data_array_release(arr);
+		obs_data_release(root);
+	}
+	{
+		std::lock_guard<std::mutex> g(lock);
+		if (!root) {
+			// JSON a medio escribir o con un error: queda la placa anterior al aire
+			layout_error = "El diseño no es un JSON válido; se sigue mostrando el anterior";
+		} else {
+			layout_error.clear();
+			for (size_t i = 0; i < next.size() && i < elements.size(); i++) {
+				Element &o = elements[i];
+				if (!same_drawing(o, next[i]))
+					continue;
+				next[i].fill_now = o.fill_now;
+				next[i].shown = o.shown;
+				next[i].rendered = o.rendered;
+				next[i].pixels.swap(o.pixels);
+				next[i].dirty = o.dirty;
+				next[i].tex = o.tex;
+				o.tex = nullptr;
+			}
+			for (auto &e : elements)
+				if (e.tex)
+					graveyard.push_back(e.tex);
+			elements = std::move(next);
+			layout_gen++;
+			show_if = sif;
+			width = w;
+			height = h;
+		}
+	}
+	// Una clave recién escrita se cifra aparte y sale de la configuración de la fuente (y de la colección de escenas)
+	bool key_ok = true, key_store_failed = false;
+	std::string typed = obs_data_get_string(settings, "key");
+	if (!typed.empty()) {
+		std::string clean = clean_key(typed, key_ok);
+		if (key_ok && !clean.empty()) {
+			std::string ref = new_key_ref(); // nueva siempre: una fuente duplicada no cambia la clave de la otra
+			if (store_key(ref, clean)) {
+				obs_data_set_string(settings, "key_ref", ref.c_str());
+				obs_data_set_string(settings, "key_hint", clean.substr(clean.size() > 4 ? clean.size() - 4 : 0).c_str());
+			} else {
+				key_store_failed = true;
+			}
+		}
+		// Siempre se borra de la configuración (aunque sea inválida o no se haya podido guardar): nunca queda en claro
+		obs_data_set_string(settings, "key", "");
+	}
+	std::string ref = obs_data_get_string(settings, "key_ref");
+	std::string k = load_key(ref);
+	bool k_missing_here = !ref.empty() && k.empty();
+	std::string b_check = obs_data_get_string(settings, "base_url");
+	bool base_ok = base_allowed(b_check);
+	if (!base_ok)
+		k.clear();
+	{
+		std::lock_guard<std::mutex> g(wlock);
+		std::string b = obs_data_get_string(settings, "base_url");
+		if (!b.empty() && b.back() != '/')
+			b += '/';
+		int every = (int)obs_data_get_int(settings, "interval");
+		int hide_after = (int)obs_data_get_int(settings, "hide_after");
+		if (root) {
+			base = b;
+			key = k;
+			endpoints = eps;
+			interval_s = every;
+			hide_after_s = hide_after;
+		}
+		// Se avisa al hilo siempre que cambió la placa (para redibujar) o la consulta
+		config_version++;
+	}
+	{
+		std::lock_guard<std::mutex> g(lock);
+		fade_s = clampf((double)obs_data_get_int(settings, "fade_ms"), 0, 5000) / 1000.0f;
+		if (!key_ok)
+			layout_error = "La clave tiene caracteres no válidos";
+		else if (key_store_failed)
+			layout_error = "No se pudo guardar la clave cifrada: pegala de nuevo";
+		else if (!base_ok)
+			layout_error = "La dirección de la API tiene que ser https://cdn.icu.live/… (por ejemplo https://cdn.icu.live/v1/)";
+		else if (k_missing_here)
+			layout_error = "La clave guardada no se puede leer en esta PC o con este usuario: pegala de nuevo";
+	}
+	wake.notify_all();
+}
+
+static std::string read_template(const char *name)
+{
+	std::string rel = std::string("templates/") + name + ".json";
+	char *path = obs_module_file(rel.c_str());
+	std::string out;
+	if (path) {
+		char *txt = os_quick_read_utf8_file(path);
+		if (txt)
+			out = txt;
+		bfree(txt);
+		bfree(path);
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fuente de OBS
+
+static const char *icu_get_name(void *)
+{
+	return "ICU.Live";
+}
+
+static void *icu_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *s = new IcuSource();
+	s->source = source;
+	s->apply(settings);
+	s->worker = std::thread(&IcuSource::fetch_loop, s);
+	return s;
+}
+
+static void icu_destroy(void *p)
+{
+	auto *s = (IcuSource *)p;
+	s->stop = true;
+	s->wake.notify_all();
+	if (HINTERNET h = s->cancel.exchange(nullptr))
+		WinHttpCloseHandle(h); // corta la consulta en curso: cerrar OBS sin red no espera los tiempos de WinHTTP
+	if (s->worker.joinable())
+		s->worker.join();
+	obs_enter_graphics();
+	{
+		std::lock_guard<std::mutex> g(s->lock);
+		for (auto &e : s->elements)
+			if (e.tex)
+				gs_texture_destroy(e.tex);
+		for (auto *t : s->graveyard)
+			gs_texture_destroy(t);
+	}
+	obs_leave_graphics();
+	delete s;
+}
+
+static void icu_show(void *p)
+{
+	auto *s = (IcuSource *)p;
+	s->showing = true;
+	{
+		std::lock_guard<std::mutex> g(s->wlock);
+		s->config_version++; // consulta enseguida
+	}
+	s->wake.notify_all();
+}
+
+static void icu_hide(void *p)
+{
+	((IcuSource *)p)->showing = false;
+}
+
+static void icu_update(void *p, obs_data_t *settings)
+{
+	((IcuSource *)p)->apply(settings);
+}
+
+static std::string default_layout; // canal.json, se lee una vez
+
+static void icu_defaults(obs_data_t *settings)
+{
+	if (default_layout.empty())
+		default_layout = read_template("canal");
+	obs_data_set_default_string(settings, "base_url", "https://cdn.icu.live/v1/");
+	obs_data_set_default_int(settings, "interval", 3);
+	obs_data_set_default_int(settings, "fade_ms", 300);
+	obs_data_set_default_int(settings, "hide_after", 60);
+	obs_data_set_default_string(settings, "mode", "card");
+	obs_data_set_default_string(settings, "template", "canal");
+	obs_data_set_default_string(settings, "template_applied", "canal");
+	obs_data_set_default_string(settings, "layout", default_layout.c_str());
+	obs_data_set_default_string(settings, "single_text", "{channel.viewers:n} espectadores");
+	obs_data_t *font = obs_data_create();
+	obs_data_set_string(font, "face", "Segoe UI");
+	obs_data_set_int(font, "size", 48);
+	obs_data_set_int(font, "flags", 1);
+	obs_data_set_default_obj(settings, "single_font", font);
+	obs_data_release(font);
+	obs_data_set_default_int(settings, "single_color", 0xFFFFFFFF);
+	obs_data_set_default_int(settings, "single_bg", 0);
+	obs_data_set_default_string(settings, "single_align", "left");
+	obs_data_set_default_int(settings, "single_w", 800);
+	obs_data_set_default_int(settings, "single_h", 100);
+	obs_data_set_default_int(settings, "single_pad", 0);
+}
+
+// Solo reemplaza el diseño cuando se elige OTRA plantilla: OBS llama a este callback también al abrir
+// Propiedades, y no tiene que pisar lo que se editó a mano.
+static bool template_changed(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const char *t = obs_data_get_string(settings, "template");
+	if (!*t || strcmp(t, obs_data_get_string(settings, "template_applied")) == 0)
+		return false;
+	std::string json = read_template(t);
+	if (json.empty())
+		return false;
+	obs_data_set_string(settings, "layout", json.c_str());
+	obs_data_set_string(settings, "template_applied", t);
+	return true;
+}
+
+static const char *CARD_PROPS[] = {"template", "gt_file", "gt_report", "layout"};
+
+// Se eligió un .gtzip: se convierte y pasa a ser el diseño (plantilla «Personalizada»)
+static bool gt_chosen(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	std::string path = obs_data_get_string(settings, "gt_file");
+	obs_property_t *rep = obs_properties_get(props, "gt_report");
+	if (path.empty()) {
+		obs_property_set_description(rep, obs_data_get_string(settings, "gt_report_text"));
+		return true;
+	}
+	std::string report;
+	std::string json = gt_import(path, report);
+	if (!json.empty()) {
+		obs_data_set_string(settings, "layout", json.c_str());
+		obs_data_set_string(settings, "template", "");
+		obs_data_set_string(settings, "template_applied", "");
+		obs_data_set_string(settings, "mode", "card");
+	}
+	obs_data_set_string(settings, "gt_report_text", report.c_str());
+	obs_data_set_string(settings, "gt_file", "");
+	obs_property_set_description(rep, report.c_str());
+	return true;
+}
+static const char *SINGLE_PROPS[] = {"single_field", "single_text", "single_font", "single_color", "single_bg",
+				     "single_align", "single_w", "single_h", "single_pad", "single_wrap",
+				     "single_show_if"};
+
+static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	bool single = strcmp(obs_data_get_string(settings, "mode"), "single") == 0;
+	for (auto *n : CARD_PROPS)
+		obs_property_set_visible(obs_properties_get(props, n), !single);
+	for (auto *n : SINGLE_PROPS)
+		obs_property_set_visible(obs_properties_get(props, n), single);
+	return true;
+}
+
+// Elegir un dato de la lista lo agrega al texto
+static bool field_changed(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const char *f = obs_data_get_string(settings, "single_field");
+	if (!*f)
+		return false;
+	std::string text = obs_data_get_string(settings, "single_text");
+	if (!text.empty() && text.back() != ' ')
+		text += ' ';
+	obs_data_set_string(settings, "single_text", (text + f).c_str());
+	obs_data_set_string(settings, "single_field", "");
+	return true;
+}
+
+static obs_properties_t *icu_properties(void *p)
+{
+	obs_properties_t *props = obs_properties_create();
+	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
+	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
+	std::string key_label = "Clave de la consulta";
+	if (p) {
+		obs_data_t *cur = obs_source_get_settings(((IcuSource *)p)->source);
+		std::string hint = obs_data_get_string(cur, "key_hint");
+		if (*obs_data_get_string(cur, "key_ref"))
+			key_label += " (guardada, termina en «" + hint + "»; escribí otra para cambiarla)";
+		obs_data_release(cur);
+	}
+	obs_property_t *keyp = obs_properties_add_text(props, "key", key_label.c_str(), OBS_TEXT_PASSWORD);
+	obs_property_set_long_description(
+		keyp, "La clave se guarda cifrada para tu usuario de Windows, fuera de la colección de escenas: si compartís "
+		      "o exportás la colección, la clave no va con ella.");
+
+	obs_property_t *mode =
+		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(mode, "Tarjeta (placa armada)", "card");
+	obs_property_list_add_string(mode, "Elemento suelto", "single");
+	obs_property_set_modified_callback(mode, mode_changed);
+
+	// Tarjeta
+	obs_property_t *list = obs_properties_add_list(props, "template", "Plantilla", OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(list, "Personalizada", "");
+	for (auto &t : TEMPLATES)
+		obs_property_list_add_string(list, t[1], t[0]);
+	obs_property_set_long_description(list, "Al elegir otra plantilla se reemplaza el diseño de abajo.");
+	obs_property_set_modified_callback(list, template_changed);
+	obs_property_t *gt = obs_properties_add_path(props, "gt_file", "Importar título GT de vMix (.gtzip)",
+						     OBS_PATH_FILE, "Títulos GT (*.gtzip)", nullptr);
+	obs_property_set_long_description(
+		gt, "Convierte el título al diseño de abajo (reemplaza el diseño actual). Los textos cuyo nombre es una "
+		    "columna de la API quedan conectados a ese dato; las animaciones y los efectos no se importan.");
+	obs_property_set_modified_callback(gt, gt_chosen);
+	obs_properties_add_text(props, "gt_report", "", OBS_TEXT_INFO);
+	obs_property_t *layout = obs_properties_add_text(props, "layout", "Diseño (JSON)", OBS_TEXT_MULTILINE);
+	obs_property_set_long_description(
+		layout, "Elementos «rect» y «text» con x, y, w, h y color (#AARRGGBB). Los textos usan marcadores "
+			"{parte.campo}, por ejemplo {channel.viewers:n} o {chat.messages_1_text}; «:n» separa los miles. "
+			"«show_if» muestra la placa o el elemento solo si ese campo trae algo.");
+
+	// Elemento suelto
+	obs_property_t *field = obs_properties_add_list(props, "single_field", "Agregar dato", OBS_COMBO_TYPE_LIST,
+							OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(field, "(elegir para agregarlo al texto)", "");
+	for (auto &f : SINGLE_FIELDS)
+		obs_property_list_add_string(field, f[1], f[0]);
+	obs_property_set_modified_callback(field, field_changed);
+	obs_property_t *text = obs_properties_add_text(props, "single_text", "Texto", OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(
+		text, "Texto fijo con datos entre llaves, por ejemplo «{channel.viewers:n} espectadores». Se puede usar "
+		      "cualquier campo de la API ({parte.campo}); «:n» separa los miles.");
+	obs_properties_add_font(props, "single_font", "Letra");
+	obs_properties_add_color_alpha(props, "single_color", "Color del texto");
+	obs_properties_add_color_alpha(props, "single_bg", "Fondo (transparente = sin fondo)");
+	obs_property_t *align = obs_properties_add_list(props, "single_align", "Alineación", OBS_COMBO_TYPE_LIST,
+							OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(align, "Izquierda", "left");
+	obs_property_list_add_string(align, "Centro", "center");
+	obs_property_list_add_string(align, "Derecha", "right");
+	obs_properties_add_int(props, "single_w", "Ancho", 1, 7680, 1);
+	obs_properties_add_int(props, "single_h", "Alto", 1, 4320, 1);
+	obs_properties_add_int(props, "single_pad", "Margen a los costados", 0, 500, 1);
+	obs_properties_add_bool(props, "single_wrap", "Partir en renglones si no entra");
+	obs_property_t *sif = obs_properties_add_text(props, "single_show_if", "Mostrar solo si", OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(
+		sif, "Opcional: un campo (por ejemplo polls.poll_active); el elemento se ve solo si trae algo.");
+
+	obs_properties_add_int(props, "interval", "Actualizar cada (segundos)", 1, 60, 1);
+	obs_property_t *fd = obs_properties_add_int(props, "fade_ms", "Fundido al aparecer y desaparecer (ms)", 0, 5000, 50);
+	obs_property_set_long_description(
+		fd, "La placa y cada elemento aparecen y desaparecen de a poco (por ejemplo cuando empieza o termina una "
+		    "encuesta, o cuando un texto queda vacío). 0 = sin fundido.");
+	obs_property_t *ha =
+		obs_properties_add_int(props, "hide_after", "Ocultar si no llegan datos en (segundos)", 0, 3600, 5);
+	obs_property_set_long_description(
+		ha, "Si la API no responde (sin conexión, clave mala…) durante ese tiempo, la placa se oculta en vez de "
+		    "quedar con números viejos. 0 = no ocultar nunca.");
+	obs_properties_add_text(props, "base_url", "Dirección de la API", OBS_TEXT_DEFAULT);
+	std::string st = "Estado: ";
+	if (p) {
+		auto *s = (IcuSource *)p;
+		std::lock_guard<std::mutex> g(s->lock);
+		st += s->layout_error.empty() ? s->status : s->layout_error;
+	}
+	obs_properties_add_text(props, "status", st.c_str(), OBS_TEXT_INFO);
+	return props;
+}
+
+// Dibuja una textura premultiplicada con una opacidad (el efecto de OBS no la trae)
+static gs_effect_t *fade_effect = nullptr;
+static const char *FADE_EFFECT = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float opacity;
+sampler_state def_sampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv = vert_in.uv;
+	return vert_out;
+}
+float4 PSDraw(VertInOut vert_in) : TARGET
+{
+	return image.Sample(def_sampler, vert_in.uv) * opacity;
+}
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader = PSDraw(vert_in);
+	}
+}
+)";
+
+// Acerca la opacidad a su objetivo: de 0 a 1 en fade_s segundos
+static float step_alpha(float a, bool target, float dt, float fade_s)
+{
+	float t = target ? 1.0f : 0.0f;
+	if (a < 0 || fade_s <= 0)
+		return t;
+	float d = dt / fade_s;
+	return a < t ? (a + d > t ? t : a + d) : (a - d < t ? t : a - d);
+}
+
+static void draw_rect(const Element &e, float frac = 1.0f, float opacity = 1.0f)
+{
+	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+	gs_eparam_t *color = gs_effect_get_param_by_name(solid, "color");
+	struct vec4 c;
+	// vec4_from_rgba espera 0xAABBGGRR; el diseño trae #AARRGGBB
+	uint32_t r = (e.argb >> 16) & 0xFF, g = (e.argb >> 8) & 0xFF, b = e.argb & 0xFF,
+		 a = (uint32_t)(((e.argb >> 24) & 0xFF) * opacity + 0.5f);
+	vec4_from_rgba(&c, r | (g << 8) | (b << 16) | (a << 24));
+	gs_effect_set_vec4(color, &c);
+	gs_blend_state_push();
+	// El alfa se acumula como ONE / INVSRCALPHA: así queda bien también dentro de filtros, grupos y transiciones
+	gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+	gs_matrix_push();
+	// Una barra vertical crece desde abajo
+	gs_matrix_translate3f(e.x, e.fill_dir == "y" ? e.y + e.h * (1.0f - frac) : e.y, 0.0f);
+	while (gs_effect_loop(solid, "Solid"))
+		gs_draw_sprite(nullptr, 0, (uint32_t)(e.fill_dir == "x" ? e.w * frac : e.w),
+			       (uint32_t)(e.fill_dir == "y" ? e.h * frac : e.h));
+	gs_matrix_pop();
+	gs_blend_state_pop();
+}
+
+// Pasa a la textura lo que dibujó el hilo de fondo
+static void apply_pixels(Element &e)
+{
+	if (!e.dirty)
+		return;
+	if (e.tex)
+		gs_texture_destroy(e.tex);
+	e.tex = nullptr;
+	if (!e.pixels.empty()) {
+		const uint8_t *rows = e.pixels.data();
+		e.tex = gs_texture_create((uint32_t)e.w, (uint32_t)e.h, GS_BGRA, 1, &rows, 0);
+	}
+	e.dirty = false;
+}
+
+static void draw_texture(Element &e, float opacity)
+{
+	if (!e.tex || opacity <= 0)
+		return;
+	gs_effect_t *eff = fade_effect ? fade_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_effect_set_texture(gs_effect_get_param_by_name(eff, "image"), e.tex);
+	if (fade_effect)
+		gs_effect_set_float(gs_effect_get_param_by_name(eff, "opacity"), opacity);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA); // la textura viene premultiplicada
+	gs_matrix_push();
+	gs_matrix_translate3f(e.x, e.y, 0.0f);
+	while (gs_effect_loop(eff, "Draw"))
+		gs_draw_sprite(e.tex, 0, (uint32_t)e.w, (uint32_t)e.h);
+	gs_matrix_pop();
+	gs_blend_state_pop();
+}
+
+static void icu_render(void *p, gs_effect_t *)
+{
+	auto *s = (IcuSource *)p;
+	std::lock_guard<std::mutex> g(s->lock);
+	for (auto *t : s->graveyard)
+		gs_texture_destroy(t);
+	s->graveyard.clear();
+	auto shown = [&](const std::string &field) {
+		if (field.empty())
+			return true;
+		auto it = s->data.find(field);
+		return it != s->data.end() && truthy(it->second);
+	};
+	uint64_t now = os_gettime_ns();
+	float dt = s->last_render ? (float)((now - s->last_render) / 1e9) : 0.0f;
+	if (dt > 0.5f)
+		dt = 0.5f;
+	s->last_render = now;
+	// Sin datos recientes (clave mala, sin conexión) la placa no se muestra con la caja vacía ni con números viejos;
+	// tampoco si su show_if no trae nada. Aparece y desaparece con un fundido.
+	bool plate_on = !(s->uses_api && !s->has_data) && shown(s->show_if);
+	s->plate_alpha = step_alpha(s->plate_alpha, plate_on, dt, s->fade_s);
+	if (s->plate_alpha <= 0) {
+		// Oculta: igual se pasan los dibujos nuevos y los elementos quedan en su estado, sin fundido pendiente
+		for (auto &e : s->elements) {
+			apply_pixels(e);
+			bool on = shown(e.show_if) && (!(e.is_text || e.is_image || e.is_shape) || (e.tex && !e.shown.empty()));
+			e.alpha = on ? 1.0f : 0.0f;
+		}
+		return;
+	}
+	for (auto &e : s->elements) {
+		if (e.is_text || e.is_image || e.is_shape) {
+			// Un texto que quedó vacío se desvanece con lo último que mostraba antes de borrarse
+			bool pending_empty = e.dirty && e.pixels.empty() && e.tex && s->fade_s > 0 && e.alpha > 0;
+			if (!pending_empty)
+				apply_pixels(e);
+			bool on = !pending_empty && shown(e.show_if) && e.tex && !e.shown.empty();
+			e.alpha = step_alpha(e.alpha, on, dt, s->fade_s);
+			if (pending_empty && e.alpha <= 0)
+				apply_pixels(e);
+			draw_texture(e, e.alpha * s->plate_alpha);
+			continue;
+		}
+		e.alpha = step_alpha(e.alpha, shown(e.show_if), dt, s->fade_s);
+		if (e.alpha <= 0)
+			continue;
+		float frac = 1.0f;
+		if (!e.fill.empty()) {
+			auto it = s->data.find(e.fill);
+			double v = it == s->data.end() ? 0 : atof(it->second.c_str());
+			float target = (float)(v / e.fill_max);
+			target = target < 0 ? 0 : (target > 1 ? 1 : target);
+			// La barra llega al valor nuevo en medio segundo, más o menos
+			if (e.fill_now < 0)
+				e.fill_now = target;
+			else
+				e.fill_now += (target - e.fill_now) * (dt * 6 > 1 ? 1 : dt * 6);
+			frac = e.fill_now;
+			if (frac * (e.fill_dir == "x" ? e.w : e.h) < 1)
+				continue;
+		}
+		draw_rect(e, frac, e.alpha * s->plate_alpha);
+	}
+}
+
+static uint32_t icu_width(void *p)
+{
+	return ((IcuSource *)p)->width;
+}
+
+static uint32_t icu_height(void *p)
+{
+	return ((IcuSource *)p)->height;
+}
+
+MODULE_EXPORT bool obs_module_load(void)
+{
+	obs_source_info info = {};
+	info.id = "icu_live_source";
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	info.icon_type = OBS_ICON_TYPE_TEXT;
+	info.get_name = icu_get_name;
+	info.create = icu_create;
+	info.destroy = icu_destroy;
+	info.update = icu_update;
+	info.get_defaults = icu_defaults;
+	info.get_properties = icu_properties;
+	info.video_render = icu_render;
+	info.get_width = icu_width;
+	info.get_height = icu_height;
+	info.show = icu_show;
+	info.hide = icu_hide;
+	obs_register_source(&info);
+	obs_enter_graphics();
+	char *err = nullptr;
+	fade_effect = gs_effect_create(FADE_EFFECT, "icu-live-fade", &err);
+	if (!fade_effect)
+		blog(LOG_WARNING, "[ICU.Live] no se pudo crear el efecto de fundido: %s", err ? err : "");
+	bfree(err);
+	obs_leave_graphics();
+	blog(LOG_INFO, "[ICU.Live] plugin cargado");
+	return true;
+}
+
+MODULE_EXPORT void obs_module_unload(void)
+{
+	if (fade_effect) {
+		obs_enter_graphics();
+		gs_effect_destroy(fade_effect);
+		obs_leave_graphics();
+		fade_effect = nullptr;
+	}
+}

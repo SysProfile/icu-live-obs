@@ -1,0 +1,80 @@
+{
+ "name": "ICU.Live Meta",
+ "width": 1920,
+ "height": 1080,
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 900,
+   "h": 220,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 8,
+   "h": 220,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 818,
+   "w": 840,
+   "h": 50,
+   "text": "{tools.goal_label}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 880,
+   "w": 420,
+   "h": 80,
+   "text": "{tools.goal_current:n}",
+   "font": "Segoe UI",
+   "size": 56,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 520,
+   "y": 896,
+   "w": 410,
+   "h": 56,
+   "text": "de {tools.goal_target:n}",
+   "font": "Segoe UI",
+   "size": 34,
+   "bold": false,
+   "color": "#FFB8C7BF",
+   "align": "right",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 960,
+   "w": 840,
+   "h": 48,
+   "text": "{tools.goal_pct} % cumplido",
+   "font": "Segoe UI",
+   "size": 28,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  }
+ ],
+ "show_if": "tools.goal_active"
+}

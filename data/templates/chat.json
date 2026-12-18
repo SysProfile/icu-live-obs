@@ -1,0 +1,52 @@
+{
+ "name": "ICU.Live Chat",
+ "width": 1920,
+ "height": 1080,
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 820,
+   "w": 1200,
+   "h": 200,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 820,
+   "w": 8,
+   "h": 200,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 836,
+   "w": 1140,
+   "h": 44,
+   "text": "{chat.messages_1_author}",
+   "font": "Segoe UI",
+   "size": 30,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 884,
+   "w": 1140,
+   "h": 120,
+   "text": "{chat.messages_1_text}",
+   "font": "Segoe UI",
+   "size": 36,
+   "bold": false,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": true
+  }
+ ],
+ "show_if": "chat.messages_1_active"
+}

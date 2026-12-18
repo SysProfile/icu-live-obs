@@ -1,0 +1,119 @@
+# ICU.Live para OBS
+
+Plugin de OBS Studio que agrega la fuente **ICU.Live**: una placa armada por elementos (rectángulos, formas, textos e imágenes, dibujados con DirectWrite: emojis de color incluidos) que
+se llena con los datos en vivo de la API de ICU.Live (`https://cdn.icu.live/v1/<parte>?format=vmix`, con la clave en la cabecera `X-API-Key`).
+
+## Uso
+
+1. Agregar una fuente **ICU.Live** a la escena.
+2. Pegar la **clave de la consulta** (se crea en el panel, Integración > Conexión API). Al aceptar, la clave se
+   guarda cifrada para tu usuario de Windows (DPAPI) en `%APPDATA%\obs-studio\plugin_config\icu-live\keys.json`
+   y sale de la configuración de la fuente: si compartís o exportás la colección de escenas, la clave no va con
+   ella (solo sus últimos 4 caracteres, para reconocerla). En otra PC (o con otro usuario) hay que pegarla de
+   nuevo. DPAPI la protege de otros usuarios y de otras PC, no de programas que corren con tu mismo usuario de
+   Windows. La clave viaja en la cabecera `X-API-Key`, no en la URL, solo hacia `https://cdn.icu.live` y sin
+   seguir redirecciones.
+3. Elegir el **tipo**:
+   - **Tarjeta**: una placa armada. Se elige una **plantilla** (Canal, Chat, Encuesta, Meta, Destacado) y se puede
+     editar su **diseño** (JSON). Abrir Propiedades no pisa lo editado; solo elegir otra plantilla lo reemplaza.
+   - **Elemento suelto**: un solo texto, sin JSON. «Agregar dato» suma al texto un campo de la API
+     (espectadores, puesto, último mensaje…) y se pueden escribir textos fijos alrededor, por ejemplo
+     `👀 {channel.viewers:n}`. Se eligen letra, color, fondo (transparente = sin fondo), alineación, ancho, alto,
+     margen, si parte en renglones y «Mostrar solo si».
+
+### Importar un título GT de vMix
+
+En una **Tarjeta**, «Importar título GT de vMix (.gtzip)» convierte el título al diseño (reemplaza el que había) y
+abajo dice qué se importó y qué quedó afuera.
+
+- Se importan rectángulos, elipses y triángulos (colores lisos o degradados, bordes, recortes), textos (letra,
+  tamaño, negrita, color, alineación) e imágenes. Las imágenes del .gtzip quedan en
+  `%APPDATA%\obs-studio\plugin_config\icu-live\images` y el diseño las usa como `"src": "local:<archivo>"`.
+- Un texto cuyo nombre es una columna de la API (como en los títulos GT del portal: `viewers`,
+  `messages_1_text`, `poll_options_1_pct`…) queda conectado a ese dato, y el texto fijo de la muestra se conserva
+  (`27647 espectadores` → `{channel.viewers:n} espectadores`). También se puede nombrar el texto en vMix como
+  `parte.campo` (`channel.viewers`). Los demás textos quedan fijos y se editan en el diseño.
+- No se importan las animaciones, los efectos (sesgado, sombras), las máscaras ni el desplazamiento de los tickers
+  (el ticker queda como texto quieto). Los formatos propios de vMix, como el reloj `{0:HH:mm}`, quedan como texto.
+
+Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la letra se achica hasta que entre
+(nunca se corta). Los emojis salen en color; las banderas no, porque Windows no las trae.
+
+## Diseño
+
+```json
+{
+  "width": 1920, "height": 1080,
+  "show_if": "polls.poll_active",
+  "elements": [
+    { "type": "rect", "x": 60, "y": 800, "w": 900, "h": 220, "color": "#E60A1410" },
+    { "type": "text", "x": 90, "y": 920, "w": 520, "h": 80, "text": "{channel.viewers:n} espectadores",
+      "font": "Segoe UI", "size": 56, "bold": true, "color": "#FFFFFFFF", "align": "left", "wrap": false }
+  ]
+}
+```
+
+- Cada texto usa marcadores `{parte.campo}` y puede mezclar partes: `{chat.messages_1_author}: {chat.messages_1_text}`.
+  Las partes son las de la API (`channel`, `chat`, `polls`, `tools`, `schedule`, `participation`) y los campos son
+  las columnas del formato `vmix` (se ven en el portal, cdn.icu.live).
+- `:n` separa los miles con punto (`27.647`).
+- Si todos los marcadores de un texto vienen vacíos, el texto no se muestra.
+- **Formas** (las crea el importador): `{"type": "shape", "kind": "rect|ellipse|triangle", "color", "gradient":
+  [{"pos": 0, "color"}, …], "gx0", "gy0", "gx1", "gy1", "stroke", "stroke_width", "crop_l", "crop_t", "crop_r",
+  "crop_b"}`; el degradado va de (gx0, gy0) a (gx1, gy1) en fracciones de la caja, y el recorte deja ver solo esa
+  parte.
+- Textos: `"valign": "top|center|bottom"`. Imágenes: `"fit": "contain"` las muestra enteras en vez de recortarlas.
+- `show_if` (en la placa o en un elemento): se muestra solo si ese campo trae algo distinto de vacío, `0` o `false`.
+- Colores `#AARRGGBB` (o `#RRGGBB`).
+- **Barras**: un `rect` con `"fill": "parte.campo"` cambia su ancho según el valor (`fill_max` es el 100 %, 100 por
+  defecto; `"fill_dir": "y"` la hace vertical, creciendo desde abajo). Llega al valor nuevo en medio segundo.
+- **Imágenes**: `{"type": "image", "x", "y", "w", "h", "src": "{chat.messages_1_photo}", "round": true}`. Se
+  recortan para llenar la caja sin deformarse; `round` las hace círculo. Solo https, sin mandar la clave,
+  y nunca hacia direcciones IP ni nombres de la red local. Ojo: una imagen tomada de un campo hace que OBS la pida
+  a ese servidor (que ve tu IP); no uses como `src` campos que escribe el público, como el texto del chat.
+- **Repetidor**: `{"type": "repeat", "count": 4, "dx": 0, "dy": -112, "elements": [...]}` copia sus elementos
+  `count` veces, corridos `dx`/`dy`; adentro, `{#}` se cambia por 1, 2, 3… (por ejemplo
+  `{chat.messages_{#}_text}` y `"show_if": "chat.messages_{#}_active"`).
+- El plugin consulta solo las partes que usa la placa, cada «Actualizar cada» segundos (3 por defecto; la clave
+  tiene un límite de pedidos por minuto), y solo mientras la fuente se ve en algún lado. Las fuentes que comparten clave y
+  parte hacen una sola consulta por ciclo. Ante errores espera cada vez más (5 s, 10 s… hasta 60 s, o lo que diga
+  Retry-After); con la clave mala, cada 30 s.
+- Si no llegan datos durante «Ocultar si no llegan datos en» (60 s por defecto, 0 = nunca), la placa se oculta en
+  vez de quedar con números viejos. Una clave mala también la oculta.
+- Si el diseño JSON tiene un error, sigue al aire el anterior y el Estado lo avisa.
+- **Fundidos**: la placa y cada elemento aparecen y desaparecen de a poco (cuando llegan o dejan de llegar datos,
+  cuando un `show_if` cambia o cuando un texto queda vacío: se desvanece con lo último que mostraba). La duración es
+  la propiedad «Fundido al aparecer y desaparecer» (300 ms por defecto, 0 = sin fundido).
+
+Plantillas: Canal, Chat, Encuesta, Meta y Destacado tienen el mismo diseño que los títulos GT de vMix del portal.
+Además están «Chat (últimos 4 mensajes, con foto)», «Encuesta con barras», «Meta con barra» y «Destacado con foto»
+(`chat_lista`, `encuesta_barras`, `meta_barra`, `destacado_foto`).
+
+## Compilar (Windows x64)
+
+Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
+
+- `deps/obs-studio-<versión>/libobs`: encabezados del código de OBS (github.com/obsproject/obs-studio, la etiqueta
+  de la versión).
+- `deps/gen/obsconfig.h`: `#define OBS_RELEASE_CANDIDATE 0` y `#define OBS_BETA 0`.
+- `deps/lib/obs.lib`: generada desde `obs.dll` con `dumpbin /exports` y `lib /def`.
+
+```powershell
+.\build.ps1            # deja build\icu-live (bin\64bit\icu-live.dll y data)
+.\build.ps1 -Install   # además lo copia a C:\ProgramData\obs-studio\plugins\icu-live
+```
+
+`tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
+`src/gt-import.cpp`, `/DGT_TEST`, `obs.lib`, `shlwapi.lib` y `xmllite.lib`, y deja las imágenes en la carpeta de la
+variable `GT_TEST_IMAGES`.
+
+## Etapas
+
+1. Fuente por elementos con plantillas. Hecha.
+2. Importar títulos GT (.gtzip) de vMix y convertirlos al diseño. Hecha (sin animaciones ni efectos).
+
+## Licencia
+
+GPL-2.0 o posterior (usa libobs). Ver [LICENSE](LICENSE).
+
+Copyright (C) 2026 SysProfile.

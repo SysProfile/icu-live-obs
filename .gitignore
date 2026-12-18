@@ -1,0 +1,15 @@
+deps/
+build/
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+*.gtzip
+keys.json
+.vs/
+*.user
+desktop.ini
+Thumbs.db
+.claude/

@@ -1,0 +1,97 @@
+{
+ "name": "Meta con barra",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.goal_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 900,
+   "h": 220,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 8,
+   "h": 220,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 816,
+   "w": 840,
+   "h": 48,
+   "text": "{tools.goal_label}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 866,
+   "w": 420,
+   "h": 72,
+   "text": "{tools.goal_current:n}",
+   "font": "Segoe UI",
+   "size": 54,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 520,
+   "y": 876,
+   "w": 410,
+   "h": 56,
+   "text": "de {tools.goal_target:n}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": false,
+   "color": "#FFFFFFFF",
+   "align": "right",
+   "wrap": false
+  },
+  {
+   "type": "rect",
+   "x": 90,
+   "y": 950,
+   "w": 840,
+   "h": 20,
+   "color": "#33FFFFFF"
+  },
+  {
+   "type": "rect",
+   "x": 90,
+   "y": 950,
+   "w": 840,
+   "h": 20,
+   "color": "#FF3FF29A",
+   "fill": "tools.goal_pct"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 974,
+   "w": 840,
+   "h": 40,
+   "text": "{tools.goal_pct} % cumplido",
+   "font": "Segoe UI",
+   "size": 24,
+   "bold": false,
+   "color": "#B3FFFFFF",
+   "align": "right",
+   "wrap": false
+  }
+ ]
+}
