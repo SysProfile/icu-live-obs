@@ -1435,8 +1435,6 @@ static bool template_changed(obs_properties_t *, obs_property_t *, obs_data_t *s
 	return true;
 }
 
-static const char *CARD_PROPS[] = {"template", "gt_file", "gt_report", "layout"};
-
 // Se eligió un .gtzip: se convierte y pasa a ser el diseño (plantilla «Personalizada»)
 static bool gt_chosen(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
@@ -1453,23 +1451,20 @@ static bool gt_chosen(obs_properties_t *props, obs_property_t *, obs_data_t *set
 		obs_data_set_string(settings, "template", "");
 		obs_data_set_string(settings, "template_applied", "");
 		obs_data_set_string(settings, "mode", "card");
+		obs_property_set_visible(obs_properties_get(props, "grp_card"), true);
+		obs_property_set_visible(obs_properties_get(props, "grp_single"), false);
 	}
 	obs_data_set_string(settings, "gt_report_text", report.c_str());
 	obs_data_set_string(settings, "gt_file", "");
 	obs_property_set_description(rep, report.c_str());
 	return true;
 }
-static const char *SINGLE_PROPS[] = {"single_field", "single_text", "single_font", "single_color", "single_bg",
-				     "single_align", "single_w", "single_h", "single_pad", "single_wrap",
-				     "single_show_if"};
 
 static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	bool single = strcmp(obs_data_get_string(settings, "mode"), "single") == 0;
-	for (auto *n : CARD_PROPS)
-		obs_property_set_visible(obs_properties_get(props, n), !single);
-	for (auto *n : SINGLE_PROPS)
-		obs_property_set_visible(obs_properties_get(props, n), single);
+	obs_property_set_visible(obs_properties_get(props, "grp_card"), !single);
+	obs_property_set_visible(obs_properties_get(props, "grp_single"), single);
 	return true;
 }
 
@@ -1489,24 +1484,28 @@ static bool field_changed(obs_properties_t *, obs_property_t *, obs_data_t *sett
 
 static obs_properties_t *icu_properties(void *p)
 {
+	// Etiquetas cortas y grupos: la ventana de OBS arma dos columnas y la de las etiquetas toma el ancho de la más
+	// larga, así que con etiquetas largas los campos quedaban angostos y cortados. El detalle va en el «?» (tooltip).
 	obs_properties_t *props = obs_properties_create();
 	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
 	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
-	std::string key_label = "Clave de la consulta";
+	std::string key_info;
 	if (p) {
 		obs_data_t *cur = obs_source_get_settings(((IcuSource *)p)->source);
-		std::string hint = obs_data_get_string(cur, "key_hint");
 		if (*obs_data_get_string(cur, "key_ref"))
-			key_label += " (guardada, termina en «" + hint + "»; escribí otra para cambiarla)";
+			key_info = std::string("Guardada (termina en «") + obs_data_get_string(cur, "key_hint") +
+				   "»). Para cambiarla, pegá otra.";
 		obs_data_release(cur);
 	}
-	obs_property_t *keyp = obs_properties_add_text(props, "key", key_label.c_str(), OBS_TEXT_DEFAULT);
-	// Sin «Mostrar»: la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así
-	// que ese botón no tenía nada que mostrar. El campo queda vacío y solo sirve para pegar una clave nueva.
+	// Sin «Mostrar»: la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así que ese botón no
+	// tenía nada que mostrar. El campo queda vacío y solo sirve para pegar una clave nueva.
+	obs_property_t *keyp = obs_properties_add_text(props, "key", "Clave", OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(
-		keyp, "La clave se guarda cifrada para tu usuario de Windows, fuera de la colección de escenas: si compartís "
-		      "o exportás la colección, la clave no va con ella. Una vez guardada no se vuelve a mostrar: para "
-		      "cambiarla, pegá la nueva.");
+		keyp, "La clave de la consulta. Se guarda cifrada para tu usuario de Windows, fuera de la colección de "
+		      "escenas: si compartís o exportás la colección, la clave no va con ella. Una vez guardada no se vuelve "
+		      "a mostrar: para cambiarla, pegá la nueva.");
+	if (!key_info.empty())
+		obs_properties_add_text(props, "key_info", key_info.c_str(), OBS_TEXT_INFO);
 
 	obs_property_t *mode =
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1515,71 +1514,89 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_set_modified_callback(mode, mode_changed);
 
 	// Tarjeta
-	obs_property_t *list = obs_properties_add_list(props, "template", "Plantilla", OBS_COMBO_TYPE_LIST,
+	obs_properties_t *card = obs_properties_create();
+	obs_property_t *list = obs_properties_add_list(card, "template", "Plantilla", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(list, "Personalizada", "");
 	for (auto &t : TEMPLATES)
 		obs_property_list_add_string(list, t[1], t[0]);
 	obs_property_set_long_description(list, "Al elegir otra plantilla se reemplaza el diseño de abajo.");
 	obs_property_set_modified_callback(list, template_changed);
-	obs_property_t *gt = obs_properties_add_path(props, "gt_file", "Importar título GT de vMix (.gtzip)",
-						     OBS_PATH_FILE, "Títulos GT (*.gtzip)", nullptr);
+	obs_property_t *gt = obs_properties_add_path(card, "gt_file", "Importar título GT", OBS_PATH_FILE,
+						     "Títulos GT (*.gtzip)", nullptr);
 	obs_property_set_long_description(
-		gt, "Convierte el título al diseño de abajo (reemplaza el diseño actual). Los textos cuyo nombre es una "
-		    "columna de la API quedan conectados a ese dato; las animaciones y los efectos no se importan.");
+		gt, "Un título GT de vMix (.gtzip). Convierte el título al diseño de abajo (reemplaza el diseño actual). "
+		    "Los textos cuyo nombre es una columna de la API quedan conectados a ese dato; las animaciones y los "
+		    "efectos no se importan.");
 	obs_property_set_modified_callback(gt, gt_chosen);
-	obs_properties_add_text(props, "gt_report", "", OBS_TEXT_INFO);
-	obs_property_t *layout = obs_properties_add_text(props, "layout", "Diseño (JSON)", OBS_TEXT_MULTILINE);
+	obs_properties_add_text(card, "gt_report", "", OBS_TEXT_INFO);
+	obs_property_t *layout = obs_properties_add_text(card, "layout", "Diseño (JSON)", OBS_TEXT_MULTILINE);
 	obs_property_set_long_description(
 		layout, "Elementos «rect» y «text» con x, y, w, h y color (#AARRGGBB). Los textos usan marcadores "
 			"{parte.campo}, por ejemplo {channel.viewers:n} o {chat.messages_1_text}; «:n» separa los miles. "
 			"«show_if» muestra la placa o el elemento solo si ese campo trae algo.");
+	obs_properties_add_group(props, "grp_card", "Tarjeta", OBS_GROUP_NORMAL, card);
 
 	// Elemento suelto
-	obs_property_t *field = obs_properties_add_list(props, "single_field", "Agregar dato", OBS_COMBO_TYPE_LIST,
+	obs_properties_t *single = obs_properties_create();
+	obs_property_t *field = obs_properties_add_list(single, "single_field", "Agregar dato", OBS_COMBO_TYPE_LIST,
 							OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(field, "(elegir para agregarlo al texto)", "");
 	for (auto &f : SINGLE_FIELDS)
 		obs_property_list_add_string(field, f[1], f[0]);
 	obs_property_set_modified_callback(field, field_changed);
-	obs_property_t *text = obs_properties_add_text(props, "single_text", "Texto", OBS_TEXT_DEFAULT);
+	obs_property_t *text = obs_properties_add_text(single, "single_text", "Texto", OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(
 		text, "Texto fijo con datos entre llaves, por ejemplo «{channel.viewers:n} espectadores». Se puede usar "
 		      "cualquier campo de la API ({parte.campo}); «:n» separa los miles.");
-	obs_property_t *align = obs_properties_add_list(props, "single_align", "Alineación", OBS_COMBO_TYPE_LIST,
+	obs_properties_add_font(single, "single_font", "Tipografía");
+	obs_properties_add_color_alpha(single, "single_color", "Color del texto");
+	obs_property_t *bg = obs_properties_add_color_alpha(single, "single_bg", "Color del fondo");
+	obs_property_set_long_description(bg, "Transparente = sin fondo.");
+	obs_property_t *align = obs_properties_add_list(single, "single_align", "Alineación", OBS_COMBO_TYPE_LIST,
 							OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(align, "Izquierda", "left");
 	obs_property_list_add_string(align, "Centro", "center");
 	obs_property_list_add_string(align, "Derecha", "right");
-	obs_properties_add_font(props, "single_font", "Tipografía");
-	obs_properties_add_color_alpha(props, "single_color", "Color del texto");
-	obs_properties_add_color_alpha(props, "single_bg", "Fondo (transparente = sin fondo)");
-	obs_properties_add_int(props, "single_w", "Ancho", 1, 7680, 1);
-	obs_properties_add_int(props, "single_h", "Alto", 1, 4320, 1);
-	obs_properties_add_int(props, "single_pad", "Margen a los costados", 0, 500, 1);
-	obs_properties_add_bool(props, "single_wrap", "Partir en renglones si no entra");
-	obs_property_t *sif = obs_properties_add_text(props, "single_show_if", "Mostrar solo si", OBS_TEXT_DEFAULT);
+	obs_property_int_set_suffix(obs_properties_add_int(single, "single_w", "Ancho", 1, 7680, 1), " px");
+	obs_property_int_set_suffix(obs_properties_add_int(single, "single_h", "Alto", 1, 4320, 1), " px");
+	obs_property_t *pad = obs_properties_add_int(single, "single_pad", "Margen", 0, 500, 1);
+	obs_property_int_set_suffix(pad, " px");
+	obs_property_set_long_description(pad, "A los costados del texto.");
+	obs_property_t *wrap = obs_properties_add_bool(single, "single_wrap", "Varios renglones");
+	obs_property_set_long_description(wrap, "Partir el texto en renglones si no entra en el ancho.");
+	obs_property_t *sif = obs_properties_add_text(single, "single_show_if", "Mostrar solo si", OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(
 		sif, "Opcional: un campo (por ejemplo polls.poll_active); el elemento se ve solo si trae algo.");
+	obs_properties_add_group(props, "grp_single", "Elemento", OBS_GROUP_NORMAL, single);
 
-	obs_properties_add_int(props, "interval", "Actualizar cada (segundos)", 1, 60, 1);
-	obs_property_t *fd = obs_properties_add_int(props, "fade_ms", "Fundido al aparecer y desaparecer (ms)", 0, 5000, 50);
+	// Conexión
+	obs_properties_t *conn = obs_properties_create();
+	obs_property_int_set_suffix(obs_properties_add_int(conn, "interval", "Actualizar cada", 1, 60, 1), " s");
+	obs_property_t *fd = obs_properties_add_int(conn, "fade_ms", "Fundido", 0, 5000, 50);
+	obs_property_int_set_suffix(fd, " ms");
 	obs_property_set_long_description(
 		fd, "La placa y cada elemento aparecen y desaparecen de a poco (por ejemplo cuando empieza o termina una "
 		    "encuesta, o cuando un texto queda vacío). 0 = sin fundido.");
-	obs_property_t *ha =
-		obs_properties_add_int(props, "hide_after", "Ocultar si no llegan datos en (segundos)", 0, 3600, 5);
+	obs_property_t *ha = obs_properties_add_int(conn, "hide_after", "Ocultar sin datos a los", 0, 3600, 5);
+	obs_property_int_set_suffix(ha, " s");
 	obs_property_set_long_description(
 		ha, "Si la API no responde (sin conexión, clave mala…) durante ese tiempo, la placa se oculta en vez de "
 		    "quedar con números viejos. 0 = no ocultar nunca.");
-	obs_properties_add_text(props, "base_url", "Dirección de la API", OBS_TEXT_DEFAULT);
+	obs_properties_add_text(conn, "base_url", "Dirección API", OBS_TEXT_DEFAULT);
+	obs_properties_add_group(props, "grp_conn", "Conexión", OBS_GROUP_NORMAL, conn);
+
 	std::string st = "Estado: ";
+	bool error = false;
 	if (p) {
 		auto *s = (IcuSource *)p;
 		std::lock_guard<std::mutex> g(s->lock);
-		st += s->layout_error.empty() ? s->status : s->layout_error;
+		error = !s->layout_error.empty();
+		st += error ? s->layout_error : s->status;
 	}
-	obs_properties_add_text(props, "status", st.c_str(), OBS_TEXT_INFO);
+	obs_property_t *status = obs_properties_add_text(props, "status", st.c_str(), OBS_TEXT_INFO);
+	if (error)
+		obs_property_text_set_info_type(status, OBS_TEXT_INFO_ERROR);
 	return props;
 }
 
