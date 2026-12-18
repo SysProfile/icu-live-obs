@@ -1500,10 +1500,13 @@ static obs_properties_t *icu_properties(void *p)
 			key_label += " (guardada, termina en «" + hint + "»; escribí otra para cambiarla)";
 		obs_data_release(cur);
 	}
-	obs_property_t *keyp = obs_properties_add_text(props, "key", key_label.c_str(), OBS_TEXT_PASSWORD);
+	obs_property_t *keyp = obs_properties_add_text(props, "key", key_label.c_str(), OBS_TEXT_DEFAULT);
+	// Sin «Mostrar» (Sergio, 18/12/2026): la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así
+	// que ese botón no tenía nada que mostrar. El campo queda vacío y solo sirve para pegar una clave nueva.
 	obs_property_set_long_description(
 		keyp, "La clave se guarda cifrada para tu usuario de Windows, fuera de la colección de escenas: si compartís "
-		      "o exportás la colección, la clave no va con ella.");
+		      "o exportás la colección, la clave no va con ella. Una vez guardada no se vuelve a mostrar: para "
+		      "cambiarla, pegá la nueva.");
 
 	obs_property_t *mode =
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1543,14 +1546,14 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_set_long_description(
 		text, "Texto fijo con datos entre llaves, por ejemplo «{channel.viewers:n} espectadores». Se puede usar "
 		      "cualquier campo de la API ({parte.campo}); «:n» separa los miles.");
-	obs_properties_add_font(props, "single_font", "Letra");
-	obs_properties_add_color_alpha(props, "single_color", "Color del texto");
-	obs_properties_add_color_alpha(props, "single_bg", "Fondo (transparente = sin fondo)");
 	obs_property_t *align = obs_properties_add_list(props, "single_align", "Alineación", OBS_COMBO_TYPE_LIST,
 							OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(align, "Izquierda", "left");
 	obs_property_list_add_string(align, "Centro", "center");
 	obs_property_list_add_string(align, "Derecha", "right");
+	obs_properties_add_font(props, "single_font", "Tipografía");
+	obs_properties_add_color_alpha(props, "single_color", "Color del texto");
+	obs_properties_add_color_alpha(props, "single_bg", "Fondo (transparente = sin fondo)");
 	obs_properties_add_int(props, "single_w", "Ancho", 1, 7680, 1);
 	obs_properties_add_int(props, "single_h", "Alto", 1, 4320, 1);
 	obs_properties_add_int(props, "single_pad", "Margen a los costados", 0, 500, 1);

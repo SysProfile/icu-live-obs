@@ -32,7 +32,9 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=ICU.Live para OBS
-UninstallDisplayIcon={sys}\shell32.dll,13
+; Ícono de ICU.Live en el instalador y en Aplicaciones instaladas (Sergio, 18/12/2026)
+SetupIconFile=icu-live.ico
+UninstallDisplayIcon={app}\icu-live.ico
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=Instalador de ICU.Live para OBS
 
@@ -47,6 +49,7 @@ es.FinishedLabel=Listo. Abrí OBS Studio y, en Fuentes, tocá «+» y elegí «I
 Source: "..\build\icu-live\bin\64bit\icu-live.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
 Source: "..\build\icu-live\data\templates\*.json"; DestDir: "{app}\data\templates"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "icu-live.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}\data\templates"
