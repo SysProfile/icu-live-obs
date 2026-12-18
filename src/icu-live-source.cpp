@@ -1501,7 +1501,7 @@ static obs_properties_t *icu_properties(void *p)
 		obs_data_release(cur);
 	}
 	obs_property_t *keyp = obs_properties_add_text(props, "key", key_label.c_str(), OBS_TEXT_DEFAULT);
-	// Sin «Mostrar» (Sergio, 18/12/2026): la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así
+	// Sin «Mostrar»: la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así
 	// que ese botón no tenía nada que mostrar. El campo queda vacío y solo sirve para pegar una clave nueva.
 	obs_property_set_long_description(
 		keyp, "La clave se guarda cifrada para tu usuario de Windows, fuera de la colección de escenas: si compartís "

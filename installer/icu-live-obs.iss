@@ -32,7 +32,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=ICU.Live para OBS
-; Ícono de ICU.Live en el instalador y en Aplicaciones instaladas (Sergio, 18/12/2026)
+; Ícono de ICU.Live en el instalador y en Aplicaciones instaladas
 SetupIconFile=icu-live.ico
 UninstallDisplayIcon={app}\icu-live.ico
 VersionInfoVersion={#AppVersion}
