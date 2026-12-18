@@ -156,6 +156,8 @@ static std::string http_get(const std::string &url, const std::string &api_key, 
 	return body;
 }
 
+static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &out);
+
 // format=vmix devuelve [ { "columna": valor, … } ]: una sola fila plana
 // Devuelve false si la respuesta no es la esperada; «[]» (sin fila) es válida y no trae campos.
 static bool parse_row(const std::string &endpoint, const std::string &body, DataMap &out)
@@ -169,6 +171,14 @@ static bool parse_row(const std::string &endpoint, const std::string &body, Data
 	obs_data_t *row = obs_data_create_from_json(body.substr(a, b - a + 1).c_str());
 	if (!row)
 		return false;
+	row_to_map(endpoint, row, out);
+	obs_data_release(row);
+	return true;
+}
+
+// Una fila (objeto plano) a «parte.campo» → valor
+static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &out)
+{
 	for (obs_data_item_t *it = obs_data_first(row); it; obs_data_item_next(&it)) {
 		std::string key = endpoint + "." + obs_data_item_get_name(it);
 		switch (obs_data_item_gettype(it)) {
@@ -191,8 +201,6 @@ static bool parse_row(const std::string &endpoint, const std::string &body, Data
 			out[key] = "";
 		}
 	}
-	obs_data_release(row);
-	return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -325,6 +333,8 @@ struct CacheEntry {
 	uint64_t ok_at = 0, tried_at = 0, blocked_until = 0; // os_gettime_ns
 	int backoff_s = 0;
 	std::string err;
+	bool live = false;   // la parte llega por WebSocket: no se consulta por HTTP ni vence
+	bool denied = false; // por WebSocket: la clave no tiene permiso para esta parte
 };
 
 static std::mutex cache_lock;
@@ -343,6 +353,11 @@ static void fetch_shared(const std::string &base, const std::string &key, const 
 			 std::atomic<HINTERNET> *cancel, const std::atomic<bool> &stop)
 {
 	auto e = cache_entry(base, key, ep);
+	{
+		std::lock_guard<std::mutex> g(e->m);
+		if (e->live)
+			return; // llega por WebSocket
+	}
 	while (!e->fetch.try_lock_for(std::chrono::milliseconds(100)))
 		if (stop)
 			return;
@@ -393,6 +408,318 @@ static void fetch_shared(const std::string &base, const std::string &key, const 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Tiempo real por WebSocket (18/12/2026): una conexión por dirección y clave a wss://<host>/ws/live?part=rows&eps=…,
+// con la clave en la cabecera X-API-Key. El servidor arma una vez por clave las partes que usan las fuentes que se ven
+// y manda cada una solo cuando cambia ({"type":"rows","data":{"channel":{…},"chat":{…}}}): las mismas filas que
+// /v1/<parte>?format=vmix. Mientras está conectada, esas partes no se piden por HTTP; si se corta, vuelve el HTTP
+// cada pocos segundos hasta que se reconecta.
+
+struct WsConn {
+	std::string base, key, id;
+	std::set<std::string> eps;
+	std::thread th;
+	std::atomic<bool> stop{false}, done{false};
+	std::atomic<HINTERNET> ses{nullptr}, sock{nullptr};
+	std::atomic<uint64_t> last_msg{0};
+};
+
+struct WsWant {
+	std::string base, key;
+	std::set<std::string> eps;
+	bool operator==(const WsWant &o) const { return base == o.base && key == o.key && eps == o.eps; }
+};
+
+static std::mutex ws_lock;
+static std::map<void *, WsWant> ws_wants;                       // fuente que se ve → lo que usa
+static std::map<std::string, std::shared_ptr<WsConn>> ws_conns; // base \n clave → conexión
+static std::vector<std::shared_ptr<WsConn>> ws_all;             // todas (para esperarlas al cerrar OBS)
+static std::atomic<bool> ws_unloading{false};
+
+static void source_poke(void *src); // avisa a una fuente que llegaron datos (definida más abajo)
+
+static void ws_close_handles(WsConn &c)
+{
+	if (HINTERNET h = c.sock.exchange(nullptr))
+		WinHttpCloseHandle(h);
+	if (HINTERNET h = c.ses.exchange(nullptr))
+		WinHttpCloseHandle(h);
+}
+
+// Conexión cortada: sus partes vuelven al HTTP, salvo las que ya trae la conexión que la reemplazó
+static void ws_mark_off(WsConn &c)
+{
+	std::set<std::string> covered;
+	{
+		std::lock_guard<std::mutex> g(ws_lock);
+		auto it = ws_conns.find(c.id);
+		if (it != ws_conns.end() && it->second.get() != &c)
+			covered = it->second->eps;
+	}
+	for (const auto &ep : c.eps) {
+		if (covered.count(ep))
+			continue;
+		auto e = cache_entry(c.base, c.key, ep);
+		std::lock_guard<std::mutex> g(e->m);
+		e->live = false;
+		e->denied = false;
+		e->tried_at = 0; // el HTTP toma la posta enseguida
+	}
+}
+
+static void ws_poke(const WsConn &c)
+{
+	std::lock_guard<std::mutex> g(ws_lock);
+	for (auto &w : ws_wants)
+		if (w.second.base == c.base && w.second.key == c.key)
+			source_poke(w.first);
+}
+
+static void ws_message(WsConn &c, const std::string &msg)
+{
+	obs_data_t *root = obs_data_create_from_json(msg.c_str());
+	if (!root)
+		return;
+	std::string type = obs_data_get_string(root, "type");
+	uint64_t now = os_gettime_ns();
+	bool changed = false;
+	if (type == "rows") {
+		obs_data_t *d = obs_data_get_obj(root, "data");
+		for (obs_data_item_t *it = d ? obs_data_first(d) : nullptr; it; obs_data_item_next(&it)) {
+			std::string ep = obs_data_item_get_name(it);
+			if (!c.eps.count(ep) || obs_data_item_gettype(it) != OBS_DATA_OBJECT)
+				continue;
+			obs_data_t *row = obs_data_item_get_obj(it);
+			DataMap fresh;
+			row_to_map(ep, row, fresh);
+			obs_data_release(row);
+			auto e = cache_entry(c.base, c.key, ep);
+			std::lock_guard<std::mutex> g(e->m);
+			e->fields.swap(fresh);
+			e->has = true;
+			e->ok_at = now;
+			e->live = true;
+			e->denied = false;
+			e->backoff_s = 0;
+			e->err.clear();
+			changed = true;
+		}
+		obs_data_release(d);
+	} else if (type == "rows_denied") {
+		// La lista de partes son textos sueltos (obs_data no los lee): se buscan en el JSON
+		size_t p = msg.find("\"eps\"");
+		for (const auto &ep : c.eps)
+			if (p != std::string::npos && msg.find("\"" + ep + "\"", p) != std::string::npos) {
+				auto e = cache_entry(c.base, c.key, ep);
+				std::lock_guard<std::mutex> g(e->m);
+				e->denied = true;
+				e->live = true; // tampoco se pide por HTTP: daría 403
+				e->has = false;
+				e->err = ep + ": la clave no tiene permiso para esta parte";
+				changed = true;
+			}
+	}
+	obs_data_release(root);
+	if (changed)
+		ws_poke(c);
+}
+
+// Conecta y lee hasta que se corta; devuelve el código de cierre (0 si no llegó a conectarse o se cortó la red)
+static int ws_session(WsConn &c)
+{
+	std::wstring wurl = to_wide(c.base);
+	URL_COMPONENTS uc = {};
+	uc.dwStructSize = sizeof(uc);
+	wchar_t host[256] = {};
+	uc.lpszHostName = host;
+	uc.dwHostNameLength = 256;
+	if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc))
+		return 0;
+	std::string list;
+	for (const auto &ep : c.eps)
+		list += (list.empty() ? "" : ",") + ep;
+	std::wstring path = to_wide("/ws/live?part=rows&eps=" + list);
+	HINTERNET ses = WinHttpOpen(L"ICU.Live OBS/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+				    WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!ses)
+		return 0;
+	c.ses.store(ses);
+	if (c.stop) {
+		ws_close_handles(c);
+		return 0;
+	}
+	WinHttpSetTimeouts(ses, 5000, 5000, 5000, 0);
+	HINTERNET con = WinHttpConnect(ses, host, uc.nPort, 0);
+	HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+						 WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+			    : nullptr;
+	int code = 0;
+	HINTERNET sock = nullptr;
+	if (req) {
+		DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+		WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
+		WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0);
+		std::wstring headers = to_wide("X-API-Key: " + c.key + "\r\n");
+		if (WinHttpSendRequest(req, headers.c_str(), (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+		    WinHttpReceiveResponse(req, nullptr)) {
+			DWORD st = 0, len = sizeof(st);
+			WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+					    WINHTTP_HEADER_NAME_BY_INDEX, &st, &len, WINHTTP_NO_HEADER_INDEX);
+			if (st == 101)
+				sock = WinHttpWebSocketCompleteUpgrade(req, 0);
+		}
+		WinHttpCloseHandle(req);
+	}
+	if (con)
+		WinHttpCloseHandle(con);
+	if (!sock) {
+		ws_close_handles(c);
+		return 0;
+	}
+	c.sock.store(sock);
+	if (c.stop) {
+		ws_close_handles(c);
+		return 0;
+	}
+	c.last_msg = os_gettime_ns();
+	// Ping cada 25 s; sin nada del servidor en 75 s la conexión se da por muerta (una red que se cae sin avisar)
+	std::atomic<bool> reading{true};
+	std::thread pinger([&] {
+		int ticks = 0;
+		while (reading && !c.stop) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			if (++ticks % 125 == 0) {
+				static const char ping[] = "{\"type\":\"ping\"}";
+				HINTERNET s = c.sock.load();
+				if (s)
+					WinHttpWebSocketSend(s, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)ping,
+							     (DWORD)strlen(ping));
+			}
+			if (os_gettime_ns() - c.last_msg > 75ULL * 1000000000ULL) {
+				ws_close_handles(c);
+				break;
+			}
+		}
+	});
+	std::string msg;
+	std::vector<char> buf(64 * 1024);
+	bool first = true;
+	while (!c.stop) {
+		DWORD got = 0;
+		WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
+		HINTERNET s = c.sock.load();
+		if (!s || WinHttpWebSocketReceive(s, buf.data(), (DWORD)buf.size(), &got, &type) != NO_ERROR)
+			break;
+		if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
+			USHORT st = 0;
+			DWORD rl = 0;
+			BYTE reason[128];
+			if (WinHttpWebSocketQueryCloseStatus(s, &st, reason, sizeof(reason), &rl) == NO_ERROR)
+				code = st;
+			break;
+		}
+		c.last_msg = os_gettime_ns();
+		msg.append(buf.data(), got);
+		if (msg.size() > 4 * 1024 * 1024)
+			break;
+		if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE)
+			continue;
+		if (first) {
+			first = false;
+			blog(LOG_INFO, "[ICU.Live] conectado en tiempo real");
+		}
+		ws_message(c, msg);
+		msg.clear();
+	}
+	reading = false;
+	if (pinger.joinable())
+		pinger.join();
+	ws_close_handles(c);
+	return code;
+}
+
+static void ws_run(std::shared_ptr<WsConn> c)
+{
+	int backoff = 0;
+	while (!c->stop) {
+		int code = ws_session(*c);
+		ws_mark_off(*c);
+		ws_poke(*c);
+		if (c->stop)
+			break;
+		// 4403: la clave no existe o no tiene JSON habilitado; 4400: pedido inválido. No tiene sentido insistir seguido
+		int wait = code == 4403 || code == 4400 ? 300 : (backoff = backoff ? (backoff * 2 > 60 ? 60 : backoff * 2) : 3);
+		if (code == 4403)
+			blog(LOG_WARNING, "[ICU.Live] el servidor rechazó la clave para tiempo real (¿JSON habilitado?): se sigue por HTTP");
+		for (int i = 0; i < wait * 5 && !c->stop; i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	}
+	c->done = true;
+}
+
+// Rearma las conexiones según lo que usan las fuentes que se ven: una por dirección y clave, con la unión de sus partes
+static void ws_sync()
+{
+	std::lock_guard<std::mutex> g(ws_lock);
+	if (ws_unloading)
+		return;
+	std::map<std::string, WsWant> want;
+	for (auto &w : ws_wants) {
+		auto &x = want[w.second.base + "\n" + w.second.key];
+		x.base = w.second.base;
+		x.key = w.second.key;
+		x.eps.insert(w.second.eps.begin(), w.second.eps.end());
+	}
+	for (auto it = ws_conns.begin(); it != ws_conns.end();) {
+		auto f = want.find(it->first);
+		if (f == want.end() || f->second.eps != it->second->eps) {
+			it->second->stop = true;
+			ws_close_handles(*it->second);
+			it = ws_conns.erase(it);
+		} else
+			++it;
+	}
+	for (auto &w : want) {
+		if (ws_conns.count(w.first))
+			continue;
+		auto c = std::make_shared<WsConn>();
+		c->base = w.second.base;
+		c->key = w.second.key;
+		c->id = w.first;
+		c->eps = w.second.eps;
+		c->th = std::thread(ws_run, c);
+		ws_conns[w.first] = c;
+		ws_all.push_back(c);
+	}
+	// Las que ya terminaron se esperan acá (terminan solas al cortarlas)
+	for (auto it = ws_all.begin(); it != ws_all.end();) {
+		if ((*it)->done) {
+			if ((*it)->th.joinable())
+				(*it)->th.join();
+			it = ws_all.erase(it);
+		} else
+			++it;
+	}
+}
+
+static void ws_want(void *src, const WsWant *w)
+{
+	{
+		std::lock_guard<std::mutex> g(ws_lock);
+		auto it = ws_wants.find(src);
+		if (!w) {
+			if (it == ws_wants.end())
+				return;
+			ws_wants.erase(it);
+		} else {
+			if (it != ws_wants.end() && it->second == *w)
+				return;
+			ws_wants[src] = *w;
+		}
+	}
+	ws_sync();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Placa
 
 struct Element {
@@ -416,6 +743,7 @@ struct Element {
 	float x = 0, y = 0, w = 0, h = 0;
 	uint32_t argb = 0xFFFFFFFF;
 	std::string text, font = "Segoe UI", align = "left", show_if;
+	std::string group; // atajos: los elementos con el mismo «group» se muestran u ocultan juntos
 	int size = 32;
 	bool bold = false, wrap = false;
 	// Solo textos: lo que se ve, los píxeles dibujados (BGRA) y su textura
@@ -934,6 +1262,19 @@ struct IcuSource {
 	std::set<std::string> endpoints;
 	int interval_s = 3, hide_after_s = 60;
 	uint64_t config_version = 0;
+	uint64_t data_gen = 0; // sube cuando llega algo por WebSocket
+
+	// Atajos (Configuración > Atajos de OBS, o una tecla del Stream Deck): la placa entera, congelar los datos y cada
+	// grupo de elementos («group» en el diseño)
+	std::atomic<bool> manual_off{false}, frozen{false};
+	obs_hotkey_id hk_toggle = OBS_INVALID_HOTKEY_ID, hk_freeze = OBS_INVALID_HOTKEY_ID;
+	struct GroupKey {
+		IcuSource *src;
+		std::string name;
+		obs_hotkey_id id;
+	};
+	std::map<std::string, std::unique_ptr<GroupKey>> hk_groups;
+	std::set<std::string> groups_off; // con «lock»
 
 	void fetch_loop();
 	void collect(const std::string &b, const std::string &k, const std::set<std::string> &eps, int hide_after);
@@ -941,17 +1282,21 @@ struct IcuSource {
 	void apply(obs_data_t *settings);
 };
 
+static void sync_group_hotkeys(IcuSource *s, const std::set<std::string> &groups);
+
 // Junta en «data» lo que hay en la caché para las partes de la placa (sin consultar)
 void IcuSource::collect(const std::string &b, const std::string &k, const std::set<std::string> &eps, int hide_after)
 {
 	DataMap fresh;
 	std::string err;
-	bool any = false;
+	bool any = false, all_live = !eps.empty();
 	uint64_t now = os_gettime_ns();
 	for (const auto &ep : eps) {
 		auto e = cache_entry(b, k, ep);
 		std::lock_guard<std::mutex> g(e->m);
-		bool recent = e->has && (hide_after <= 0 || now - e->ok_at <= (uint64_t)hide_after * 1000000000ULL);
+		bool recent = e->has && (e->live || hide_after <= 0 || now - e->ok_at <= (uint64_t)hide_after * 1000000000ULL);
+		if (!e->live)
+			all_live = false;
 		if (recent) {
 			fresh.insert(e->fields.begin(), e->fields.end());
 			any = true;
@@ -970,7 +1315,7 @@ void IcuSource::collect(const std::string &b, const std::string &k, const std::s
 	else if (!err.empty())
 		status = err;
 	else
-		status = any ? "Conectado" : "Sin datos todavía";
+		status = !any ? "Sin datos todavía" : all_live ? "Conectado en tiempo real" : "Conectado";
 }
 
 // Arma cada texto con los datos y redibuja los que cambiaron
@@ -1033,7 +1378,7 @@ void IcuSource::fetch_loop()
 			std::string b, k;
 			std::set<std::string> eps;
 			int every, hide_after;
-			uint64_t cv;
+			uint64_t cv, dg;
 			{
 				std::lock_guard<std::mutex> g(wlock);
 				b = base;
@@ -1042,7 +1387,14 @@ void IcuSource::fetch_loop()
 				every = interval_s < 1 ? 1 : interval_s;
 				hide_after = hide_after_s;
 				cv = config_version;
+				dg = data_gen;
 			}
+			// Tiempo real: mientras la fuente se ve, su dirección, clave y partes entran en la conexión compartida
+			if (!k.empty() && !eps.empty() && showing && !stop) {
+				WsWant w{b, k, eps};
+				ws_want(this, &w);
+			} else
+				ws_want(this, nullptr);
 			try {
 				if (cv != last_cv) {
 					// Diseño o clave nueva: los textos se dibujan ya con lo que haya, sin esperar la consulta
@@ -1060,15 +1412,18 @@ void IcuSource::fetch_loop()
 				}
 				if (stop)
 					break;
-				collect(b, k, eps, hide_after);
-				render_texts(tr);
+				// Congelada por atajo: queda lo último que se ve, sin datos nuevos
+				if (!frozen) {
+					collect(b, k, eps, hide_after);
+					render_texts(tr);
+				}
 			} catch (...) {
 				std::lock_guard<std::mutex> g(lock);
 				status = "Error interno al armar la placa";
 			}
 			std::unique_lock<std::mutex> g(wlock);
 			wake.wait_for(g, std::chrono::seconds(every),
-				      [&] { return stop.load() || config_version != cv; });
+				      [&] { return stop.load() || config_version != cv || data_gen != dg; });
 		}
 	}
 	if (SUCCEEDED(co))
@@ -1138,6 +1493,7 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 		e.h = (float)(int)clampf(obs_data_get_double(o, "h"), 0, 8192);
 		e.argb = parse_color(obs_data_get_string(o, "color"), 0xFFFFFFFF);
 		e.show_if = with_index(obs_data_get_string(o, "show_if"), idx);
+		e.group = obs_data_get_string(o, "group");
 		if (!e.show_if.empty())
 			collect_endpoints("{" + e.show_if + "}", eps);
 		if (e.is_text) {
@@ -1260,6 +1616,16 @@ void IcuSource::apply(obs_data_t *settings)
 			height = h;
 		}
 	}
+	if (root && source) {
+		std::set<std::string> groups;
+		{
+			std::lock_guard<std::mutex> g(lock);
+			for (const auto &e : elements)
+				if (!e.group.empty())
+					groups.insert(e.group);
+		}
+		sync_group_hotkeys(this, groups);
+	}
 	// Una clave recién escrita se cifra aparte y sale de la configuración de la fuente (y de la colección de escenas)
 	bool key_ok = true, key_store_failed = false;
 	std::string typed = obs_data_get_string(settings, "key");
@@ -1334,6 +1700,71 @@ static std::string read_template(const char *name)
 // ---------------------------------------------------------------------------------------------------------------
 // Fuente de OBS
 
+static void source_poke(void *src)
+{
+	auto *s = (IcuSource *)src;
+	{
+		std::lock_guard<std::mutex> g(s->wlock);
+		s->data_gen++;
+	}
+	s->wake.notify_all();
+}
+
+// Atajos de OBS (Configuración > Atajos): se pueden asignar a una tecla, que también puede mandar el Stream Deck
+static void hk_toggle_cb(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (pressed)
+		((IcuSource *)data)->manual_off = !((IcuSource *)data)->manual_off;
+}
+
+static void hk_freeze_cb(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	auto *s = (IcuSource *)data;
+	if (!pressed)
+		return;
+	s->frozen = !s->frozen;
+	if (!s->frozen)
+		source_poke(s); // vuelve con los datos de ahora, sin esperar la próxima vuelta
+}
+
+static void hk_group_cb(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	auto *k = (IcuSource::GroupKey *)data;
+	if (!pressed)
+		return;
+	std::lock_guard<std::mutex> g(k->src->lock);
+	if (!k->src->groups_off.erase(k->name))
+		k->src->groups_off.insert(k->name);
+}
+
+// Un atajo por grupo del diseño: los que aparecen se registran (OBS les devuelve la tecla guardada) y los que ya no
+// están se borran
+static void sync_group_hotkeys(IcuSource *s, const std::set<std::string> &groups)
+{
+	for (auto it = s->hk_groups.begin(); it != s->hk_groups.end();) {
+		if (groups.count(it->first)) {
+			++it;
+			continue;
+		}
+		obs_hotkey_unregister(it->second->id);
+		{
+			std::lock_guard<std::mutex> g(s->lock);
+			s->groups_off.erase(it->first);
+		}
+		it = s->hk_groups.erase(it);
+	}
+	for (const auto &name : groups) {
+		if (s->hk_groups.count(name) || s->hk_groups.size() >= 32)
+			continue;
+		auto k = std::make_unique<IcuSource::GroupKey>();
+		k->src = s;
+		k->name = name;
+		std::string id = "icu_live.group." + name, desc = "ICU.Live: mostrar u ocultar «" + name + "»";
+		k->id = obs_hotkey_register_source(s->source, id.c_str(), desc.c_str(), hk_group_cb, k.get());
+		s->hk_groups[name] = std::move(k);
+	}
+}
+
 static const char *icu_get_name(void *)
 {
 	return "ICU.Live";
@@ -1343,6 +1774,8 @@ static void *icu_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *s = new IcuSource();
 	s->source = source;
+	s->hk_toggle = obs_hotkey_register_source(source, "icu_live.toggle", "ICU.Live: mostrar u ocultar la placa", hk_toggle_cb, s);
+	s->hk_freeze = obs_hotkey_register_source(source, "icu_live.freeze", "ICU.Live: congelar o seguir los datos", hk_freeze_cb, s);
 	s->apply(settings);
 	s->worker = std::thread(&IcuSource::fetch_loop, s);
 	return s;
@@ -1357,6 +1790,10 @@ static void icu_destroy(void *p)
 		WinHttpCloseHandle(h); // corta la consulta en curso: cerrar OBS sin red no espera los tiempos de WinHTTP
 	if (s->worker.joinable())
 		s->worker.join();
+	ws_want(s, nullptr);
+	for (auto &k : s->hk_groups)
+		obs_hotkey_unregister(k.second->id);
+	s->hk_groups.clear();
 	obs_enter_graphics();
 	{
 		std::lock_guard<std::mutex> g(s->lock);
@@ -1715,13 +2152,14 @@ static void icu_render(void *p, gs_effect_t *)
 	s->last_render = now;
 	// Sin datos recientes (clave mala, sin conexión) la placa no se muestra con la caja vacía ni con números viejos;
 	// tampoco si su show_if no trae nada. Aparece y desaparece con un fundido.
-	bool plate_on = !(s->uses_api && !s->has_data) && shown(s->show_if);
+	bool plate_on = !(s->uses_api && !s->has_data) && shown(s->show_if) && !s->manual_off;
+	auto group_on = [&](const Element &e) { return e.group.empty() || !s->groups_off.count(e.group); };
 	s->plate_alpha = step_alpha(s->plate_alpha, plate_on, dt, s->fade_s);
 	if (s->plate_alpha <= 0) {
 		// Oculta: igual se pasan los dibujos nuevos y los elementos quedan en su estado, sin fundido pendiente
 		for (auto &e : s->elements) {
 			apply_pixels(e);
-			bool on = shown(e.show_if) && (!(e.is_text || e.is_image || e.is_shape) || (e.tex && !e.shown.empty()));
+			bool on = shown(e.show_if) && group_on(e) && (!(e.is_text || e.is_image || e.is_shape) || (e.tex && !e.shown.empty()));
 			e.alpha = on ? 1.0f : 0.0f;
 		}
 		return;
@@ -1732,14 +2170,14 @@ static void icu_render(void *p, gs_effect_t *)
 			bool pending_empty = e.dirty && e.pixels.empty() && e.tex && s->fade_s > 0 && e.alpha > 0;
 			if (!pending_empty)
 				apply_pixels(e);
-			bool on = !pending_empty && shown(e.show_if) && e.tex && !e.shown.empty();
+			bool on = !pending_empty && shown(e.show_if) && group_on(e) && e.tex && !e.shown.empty();
 			e.alpha = step_alpha(e.alpha, on, dt, s->fade_s);
 			if (pending_empty && e.alpha <= 0)
 				apply_pixels(e);
 			draw_texture(e, e.alpha * s->plate_alpha);
 			continue;
 		}
-		e.alpha = step_alpha(e.alpha, shown(e.show_if), dt, s->fade_s);
+		e.alpha = step_alpha(e.alpha, shown(e.show_if) && group_on(e), dt, s->fade_s);
 		if (e.alpha <= 0)
 			continue;
 		float frac = 1.0f;
@@ -1803,6 +2241,21 @@ MODULE_EXPORT bool obs_module_load(void)
 
 MODULE_EXPORT void obs_module_unload(void)
 {
+	// Las conexiones en tiempo real se cortan y se esperan (no pueden quedar hilos andando sin el plugin)
+	std::vector<std::shared_ptr<WsConn>> conns;
+	{
+		std::lock_guard<std::mutex> g(ws_lock);
+		ws_unloading = true;
+		for (auto &c : ws_all) {
+			c->stop = true;
+			ws_close_handles(*c);
+		}
+		conns = ws_all;
+		ws_conns.clear();
+	}
+	for (auto &c : conns)
+		if (c->th.joinable())
+			c->th.join();
 	if (fade_effect) {
 		obs_enter_graphics();
 		gs_effect_destroy(fade_effect);
