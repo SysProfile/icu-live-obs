@@ -18,7 +18,7 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
 ## Uso
 
 1. Agregar una fuente **ICU.Live** a la escena.
-2. Pegar la **clave de la consulta** (se crea en el panel, Integración > Conexión API). Al aceptar, la clave se
+2. Pegar la **clave de la consulta** (se crea en el panel, Integración > Acceso remoto para aplicaciones). Al aceptar, la clave se
    guarda cifrada para tu usuario de Windows (DPAPI) en `%APPDATA%\obs-studio\plugin_config\icu-live\keys.json`
    y sale de la configuración de la fuente: si compartís o exportás la colección de escenas, la clave no va con
    ella (solo sus últimos 4 caracteres, para reconocerla). En otra PC (o con otro usuario) hay que pegarla de
@@ -118,7 +118,7 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 El instalador se arma con Inno Setup 6 después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0 installer\icu-live-obs.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.1 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con

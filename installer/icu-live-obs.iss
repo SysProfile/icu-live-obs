@@ -2,12 +2,12 @@
 ; Copyright (C) 2026 SysProfile
 ;
 ; Instalador del plugin ICU.Live para OBS (Windows x64). Se compila con Inno Setup 6 después de build.ps1:
-;   ISCC.exe /DAppVersion=1.0.0 installer\icu-live-obs.iss
+;   ISCC.exe /DAppVersion=1.0.1 installer\icu-live-obs.iss
 ; Deja el plugin en C:\ProgramData\obs-studio\plugins\icu-live, la carpeta de plugins que OBS 30 o posterior
 ; lee para todos los usuarios, y agrega «ICU.Live para OBS» a Agregar o quitar programas.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 [Setup]
@@ -43,7 +43,7 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Messages]
 es.WelcomeLabel2=Este programa agrega a OBS Studio la fuente «ICU.Live», con los datos en vivo de tu canal (espectadores, chat, encuestas, metas…).%n%nCerrá OBS antes de seguir.
-es.FinishedLabel=Listo. Abrí OBS Studio y, en Fuentes, tocá «+» y elegí «ICU.Live». Pegá la clave de la consulta que creás en el panel de ICU.Live (Integración > Conexión API).
+es.FinishedLabel=Listo. Abrí OBS Studio y, en Fuentes, tocá «+» y elegí «ICU.Live». Pegá la clave de la consulta que creás en el panel de ICU.Live (Integración > Acceso remoto para aplicaciones).
 
 [Files]
 Source: "..\build\icu-live\bin\64bit\icu-live.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
