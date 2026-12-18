@@ -3,6 +3,18 @@
 Plugin de OBS Studio que agrega la fuente **ICU.Live**: una placa armada por elementos (rectángulos, formas, textos e imágenes, dibujados con DirectWrite: emojis de color incluidos) que
 se llena con los datos en vivo de la API de ICU.Live (`https://cdn.icu.live/v1/<parte>?format=vmix`, con la clave en la cabecera `X-API-Key`).
 
+## Descargar e instalar
+
+1. Bajá **`ICU.Live-OBS-<versión>-Instalador.exe`** de la última versión:
+   https://github.com/SysProfile/icu-live-obs/releases/latest
+2. Cerrá OBS Studio y abrí el instalador. Windows puede mostrar «Windows protegió su PC» porque el instalador no
+   está firmado: tocá **Más información** y después **Ejecutar de todas formas**.
+3. Abrí OBS: en **Fuentes**, «+», aparece **ICU.Live**.
+
+Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarlo: Configuración > Aplicaciones >
+«ICU.Live para OBS» > Desinstalar. También está el `.zip` para instalarlo a mano: se descomprime en
+`C:\ProgramData\obs-studio\plugins` (queda la carpeta `icu-live`).
+
 ## Uso
 
 1. Agregar una fuente **ICU.Live** a la escena.
@@ -101,6 +113,12 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 ```powershell
 .\build.ps1            # deja build\icu-live (bin\64bit\icu-live.dll y data)
 .\build.ps1 -Install   # además lo copia a C:\ProgramData\obs-studio\plugins\icu-live
+```
+
+El instalador se arma con Inno Setup 6 después de compilar:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
