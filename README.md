@@ -96,6 +96,8 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
   así cada vez que cambia lo que muestra (un mensaje nuevo, un número nuevo). En un repetidor se anima solo la
   primera copia (el mensaje nuevo); las demás solo corren.
 - **Grupos**: `"group": "chat"` en uno o varios elementos crea el atajo «mostrar u ocultar «chat»».
+- **Emojis de YouTube**: los que en el texto del chat salen como `:face-green-smiling:` se dibujan con su imagen, del
+  alto de la letra (los toma del campo `messages_N_emojis`; las imágenes se bajan una vez y quedan en memoria).
 - Si no llegan datos durante «Ocultar si no llegan datos en» (60 s por defecto, 0 = nunca), la placa se oculta en
   vez de quedar con números viejos. Una clave mala también la oculta.
 - Si el diseño JSON tiene un error, sigue al aire el anterior y el Estado lo avisa.

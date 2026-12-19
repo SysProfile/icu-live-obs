@@ -953,6 +953,66 @@ static std::string single_layout(obs_data_t *settings)
 }
 
 // Dibuja un texto con DirectWrite en un mapa de bits BGRA (alfa sin premultiplicar), del tamaño del elemento
+// Emoji propio de YouTube dentro de un texto («:face-green-smiling:»): se dibuja su imagen en el renglón
+struct EmojiImg {
+	std::wstring code;
+	std::vector<BYTE> bytes;
+};
+
+// Objeto en línea de DirectWrite: ocupa un cuadrado del alto de la letra y dibuja la imagen en el mismo destino
+class EmojiInline : public IDWriteInlineObject {
+	LONG refs = 1;
+	ID2D1RenderTarget *rt;
+	Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
+	float side;
+
+public:
+	EmojiInline(ID2D1RenderTarget *target, ID2D1Bitmap *bitmap, float size) : rt(target), bmp(bitmap), side(size) {}
+	virtual ~EmojiInline() = default;
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
+	{
+		if (id == __uuidof(IUnknown) || id == __uuidof(IDWriteInlineObject)) {
+			*out = static_cast<IDWriteInlineObject *>(this);
+			AddRef();
+			return S_OK;
+		}
+		*out = nullptr;
+		return E_NOINTERFACE;
+	}
+	ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+	ULONG STDMETHODCALLTYPE Release() override
+	{
+		LONG n = InterlockedDecrement(&refs);
+		if (!n)
+			delete this;
+		return (ULONG)n;
+	}
+	HRESULT STDMETHODCALLTYPE Draw(void *, IDWriteTextRenderer *, FLOAT x, FLOAT y, BOOL, BOOL, IUnknown *) override
+	{
+		rt->DrawBitmap(bmp.Get(), D2D1::RectF(x, y, x + side, y + side), 1.0f,
+			       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+		return S_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS *m) override
+	{
+		m->width = side;
+		m->height = side;
+		m->baseline = side * 0.82f;
+		m->supportsSideways = FALSE;
+		return S_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS *m) override
+	{
+		*m = {0, 0, 0, 0};
+		return S_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION *before, DWRITE_BREAK_CONDITION *after) override
+	{
+		*before = *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+		return S_OK;
+	}
+};
+
 struct TextRenderer {
 	Microsoft::WRL::ComPtr<ID2D1Factory> d2d;
 	Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
@@ -968,7 +1028,34 @@ struct TextRenderer {
 						IID_PPV_ARGS(wic.GetAddressOf())));
 	}
 
-	bool draw(const Element &e, const std::string &text, std::vector<uint8_t> &out)
+	// Imagen de un emoji como mapa de bits de Direct2D para ese destino
+	Microsoft::WRL::ComPtr<ID2D1Bitmap> emoji_bitmap(ID2D1RenderTarget *rt, const std::vector<BYTE> &bytes)
+	{
+		Microsoft::WRL::ComPtr<ID2D1Bitmap> out;
+		if (bytes.empty())
+			return out;
+		Microsoft::WRL::ComPtr<IStream> st;
+		st.Attach(SHCreateMemStream(bytes.data(), (UINT)bytes.size()));
+		Microsoft::WRL::ComPtr<IWICBitmapDecoder> dec;
+		Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+		Microsoft::WRL::ComPtr<IWICFormatConverter> cc;
+		if (!st ||
+		    FAILED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
+							dec.GetAddressOf())) ||
+		    FAILED(dec->GetFrame(0, frame.GetAddressOf())) || FAILED(wic->CreateFormatConverter(cc.GetAddressOf())) ||
+		    FAILED(cc->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+					  WICBitmapPaletteTypeCustom)))
+			return out;
+		UINT iw = 0, ih = 0;
+		cc->GetSize(&iw, &ih);
+		if (!iw || !ih || iw > 1024 || ih > 1024)
+			return out;
+		rt->CreateBitmapFromWicBitmap(cc.Get(), nullptr, out.GetAddressOf());
+		return out;
+	}
+
+	bool draw(const Element &e, const std::string &text, std::vector<uint8_t> &out,
+		  const std::vector<EmojiImg> *emojis = nullptr)
 	{
 		UINT w = (UINT)e.w, h = (UINT)e.h;
 		if (!ok || !w || !h)
@@ -983,6 +1070,26 @@ struct TextRenderer {
 		if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, rt.GetAddressOf())))
 			return false;
 		std::wstring wtext = to_wide(text);
+		// Dónde va cada emoji y su imagen (los que no cargan quedan como texto)
+		struct EmojiAt {
+			UINT32 pos, len;
+			ID2D1Bitmap *bmp;
+		};
+		std::vector<Microsoft::WRL::ComPtr<ID2D1Bitmap>> bitmaps;
+		std::vector<EmojiAt> spots;
+		if (emojis) {
+			for (auto &em : *emojis) {
+				if (em.code.empty() || wtext.find(em.code) == std::wstring::npos)
+					continue;
+				auto b = emoji_bitmap(rt.Get(), em.bytes);
+				if (!b)
+					continue;
+				bitmaps.push_back(b);
+				for (size_t at = wtext.find(em.code); at != std::wstring::npos && spots.size() < 200;
+				     at = wtext.find(em.code, at + em.code.size()))
+					spots.push_back({(UINT32)at, (UINT32)em.code.size(), b.Get()});
+			}
+		}
 		// Si el texto no entra en la caja, se achica la letra hasta que entre (nunca se corta)
 		Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
 		float size = (float)e.size;
@@ -1005,6 +1112,11 @@ struct TextRenderer {
 			if (FAILED(dwrite->CreateTextLayout(wtext.c_str(), (UINT32)wtext.size(), fmt.Get(), (float)w,
 							    (float)h, layout.GetAddressOf())))
 				return false;
+			for (auto &sp : spots) {
+				IDWriteInlineObject *io = new EmojiInline(rt.Get(), sp.bmp, size * 1.15f);
+				layout->SetInlineObject(io, {sp.pos, sp.len});
+				io->Release();
+			}
 			DWRITE_TEXT_METRICS m;
 			if (FAILED(layout->GetMetrics(&m)))
 				break;
@@ -1362,9 +1474,26 @@ void IcuSource::render_texts(TextRenderer &tr)
 	};
 	std::vector<Job> jobs;
 	uint64_t gen;
+	std::map<std::string, std::string> emoji_urls; // «:código:» → imagen, de los campos «…_emojis» del chat
 	{
 		std::lock_guard<std::mutex> g(lock);
 		gen = layout_gen;
+		for (const auto &kv : data) {
+			size_t n = kv.first.size();
+			if (n < 7 || kv.first.compare(n - 7, 7, "_emojis") != 0 || kv.second.empty())
+				continue;
+			size_t a = 0;
+			while (a < kv.second.size() && emoji_urls.size() < 300) {
+				size_t b = kv.second.find(' ', a);
+				std::string pair = kv.second.substr(a, b == std::string::npos ? std::string::npos : b - a);
+				size_t eq = pair.find(":=https://");
+				if (eq != std::string::npos && pair[0] == ':')
+					emoji_urls[pair.substr(0, eq + 1)] = pair.substr(eq + 2);
+				if (b == std::string::npos)
+					break;
+				a = b + 1;
+			}
+		}
 		for (size_t i = 0; i < elements.size(); i++) {
 			const Element &e = elements[i];
 			if (!e.is_text && !e.is_image && !e.is_shape)
@@ -1386,8 +1515,22 @@ void IcuSource::render_texts(TextRenderer &tr)
 			std::vector<BYTE> bytes;
 			if (j.text.empty() || !image_bytes(j.text, bytes, &cancel) || !tr.draw_image(j.el, bytes, px))
 				px.clear();
-		} else if (!j.text.empty() && !tr.draw(j.el, j.text, px)) {
-			px.clear();
+		} else if (!j.text.empty()) {
+			// Los emojis de YouTube del texto, con su imagen (queda en caché: se baja una vez)
+			std::vector<EmojiImg> ems;
+			if (j.text.find(':') != std::string::npos)
+				for (const auto &kv : emoji_urls) {
+					if (j.text.find(kv.first) == std::string::npos)
+						continue;
+					EmojiImg em;
+					em.code = to_wide(kv.first);
+					if (image_bytes(kv.second, em.bytes, &cancel))
+						ems.push_back(std::move(em));
+					if (stop)
+						return;
+				}
+			if (!tr.draw(j.el, j.text, px, ems.empty() ? nullptr : &ems))
+				px.clear();
 		}
 		if (stop)
 			return;
