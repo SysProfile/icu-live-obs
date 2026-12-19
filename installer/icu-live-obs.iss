@@ -2,12 +2,12 @@
 ; Copyright (C) 2026 SysProfile
 ;
 ; Instalador del plugin ICU.Live para OBS (Windows x64). Se compila con Inno Setup 6 después de build.ps1:
-;   ISCC.exe /DAppVersion=1.1.0 installer\icu-live-obs.iss
+;   ISCC.exe /DAppVersion=1.2.0 installer\icu-live-obs.iss
 ; Deja el plugin en C:\ProgramData\obs-studio\plugins\icu-live, la carpeta de plugins que OBS 30 o posterior
 ; lee para todos los usuarios, y agrega «ICU.Live para OBS» a Agregar o quitar programas.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.2.0"
 #endif
 
 [Setup]

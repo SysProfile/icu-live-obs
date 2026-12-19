@@ -64,6 +64,13 @@ static const char *TEMPLATES[][2] = {
 	{"animo", "Ánimo del chat"},
 	{"destacado", "Destacado"},
 	{"destacado_foto", "Destacado con foto"},
+	{"sorteo", "Sorteo (ganador)"},
+	{"likes_ronda", "Ronda de likes"},
+	{"superchat", "Alerta de Super Chat"},
+	{"segmento", "Zócalo del segmento"},
+	{"medidor_chat", "Medidor del chat"},
+	{"encuesta_resultado", "Resultado de la encuesta"},
+	{"ranking", "Ranking en vivo"},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -857,7 +864,7 @@ static void collect_endpoints(const std::string &s, std::set<std::string> &eps)
 			from++;
 		std::string ep = s.substr(from, dot - from);
 		// Solo las partes que tiene la API: un diseño ajeno no puede hacer consultas a otras rutas con la clave
-		static const std::set<std::string> known = {"channel", "chat", "polls", "tools", "schedule", "participation"};
+		static const std::set<std::string> known = {"channel", "chat", "polls", "tools", "schedule", "participation", "ranking"};
 		if (known.count(ep))
 			eps.insert(ep);
 	}
@@ -880,6 +887,13 @@ static const char *SINGLE_FIELDS[][2] = {
 	{"{tools.goal_pct}", "Meta: porcentaje"},
 	{"{tools.featured_author}", "Destacado: autor"},
 	{"{tools.featured_text}", "Destacado: mensaje"},
+	{"{tools.raffle_winners_1_name}", "Sorteo: ganador"},
+	{"+{tools.likes_counter_plus:n}", "Ronda de likes: likes sumados"},
+	{"{tools.moment_label}", "Segmento: nombre"},
+	{"{tools.chat_meter_msgs_min:n}", "Chat: mensajes por minuto"},
+	{"{polls.poll_last_winner_text}", "Encuesta: ganó (la última)"},
+	{"{ranking.mine_position}", "Ranking: nuestro puesto"},
+	{"{ranking.channels_1_channel}", "Ranking: el primero"},
 	{"{participation.mood_positive_pct} %", "Ánimo del chat: positivo"},
 	{"{participation.mood_negative_pct} %", "Ánimo del chat: negativo"},
 	{"{participation.mood_neutral_pct} %", "Ánimo del chat: neutro"},

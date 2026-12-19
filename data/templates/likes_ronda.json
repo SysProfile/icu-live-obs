@@ -1,0 +1,67 @@
+{
+ "name": "Ronda de likes",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.likes_counter_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 900,
+   "h": 220,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 800,
+   "w": 8,
+   "h": 220,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 816,
+   "w": 840,
+   "h": 48,
+   "text": "{tools.likes_counter_question}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 866,
+   "w": 840,
+   "h": 96,
+   "text": "+{tools.likes_counter_plus:n} likes",
+   "font": "Segoe UI",
+   "size": 72,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false,
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 966,
+   "w": 840,
+   "h": 40,
+   "text": "{tools.likes_counter_status_text}",
+   "font": "Segoe UI",
+   "size": 24,
+   "bold": false,
+   "color": "#B3FFFFFF",
+   "align": "left",
+   "wrap": false
+  }
+ ]
+}

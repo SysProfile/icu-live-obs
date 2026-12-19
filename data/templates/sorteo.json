@@ -1,0 +1,99 @@
+{
+ "name": "Sorteo (ganador)",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.raffle_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 760,
+   "w": 900,
+   "h": 260,
+   "color": "#E60A1410"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 760,
+   "w": 8,
+   "h": 260,
+   "color": "#FF3FF29A"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 776,
+   "w": 840,
+   "h": 44,
+   "text": "Sorteo · «{tools.raffle_term}»",
+   "font": "Segoe UI",
+   "size": 30,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 820,
+   "w": 840,
+   "h": 36,
+   "text": "{tools.raffle_participants:n} participantes",
+   "font": "Segoe UI",
+   "size": 24,
+   "bold": false,
+   "color": "#B3FFFFFF",
+   "align": "left",
+   "wrap": false
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 862,
+   "w": 840,
+   "h": 78,
+   "text": "🏆 {tools.raffle_winners_1_name}",
+   "font": "Segoe UI",
+   "size": 56,
+   "bold": true,
+   "color": "#FF3FF29A",
+   "align": "left",
+   "wrap": false,
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 946,
+   "w": 410,
+   "h": 48,
+   "text": "{tools.raffle_winners_2_name}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false,
+   "show_if": "tools.raffle_winners_2_active",
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 520,
+   "y": 946,
+   "w": 410,
+   "h": 48,
+   "text": "{tools.raffle_winners_3_name}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false,
+   "show_if": "tools.raffle_winners_3_active",
+   "anim": "pop"
+  }
+ ]
+}

@@ -1,0 +1,62 @@
+{
+ "name": "Alerta de Super Chat",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.super_chats_last_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 780,
+   "w": 900,
+   "h": 240,
+   "color": "#FFE62117",
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 796,
+   "w": 840,
+   "h": 48,
+   "text": "{tools.super_chats_last_author}",
+   "font": "Segoe UI",
+   "size": 32,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false,
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 846,
+   "w": 840,
+   "h": 80,
+   "text": "{tools.super_chats_last_amount:n} {tools.super_chats_last_currency}",
+   "font": "Segoe UI",
+   "size": 60,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false,
+   "anim": "pop"
+  },
+  {
+   "type": "text",
+   "x": 90,
+   "y": 930,
+   "w": 840,
+   "h": 80,
+   "text": "{tools.super_chats_last_text}",
+   "font": "Segoe UI",
+   "size": 28,
+   "bold": false,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": true,
+   "anim": "pop"
+  }
+ ]
+}

@@ -116,6 +116,13 @@ barras», «Meta con barra», «Destacado con foto» y «Ánimo del chat» (`cha
 `_negative_pct`, `_neutral_pct`, `_undefined_pct`) se cuenta desde que empezó el programa de la grilla o, sin
 programa, desde que empezó la transmisión.
 
+Desde la 1.2.0 hay plantillas para lo que pasa en el vivo: «Sorteo (ganador)», «Ronda de likes», «Alerta de Super
+Chat», «Zócalo del segmento», «Medidor del chat», «Resultado de la encuesta» y «Ranking en vivo» (`sorteo`,
+`likes_ronda`, `superchat`, `segmento`, `medidor_chat`, `encuesta_resultado`, `ranking`). El medidor usa
+`tools.chat_meter_level` (0 a 100, con el promedio de los últimos 10 minutos en la mitad). El ranking sale de la parte
+`ranking` (cdn.icu.live/v1/ranking): `ranking.channels_1_channel`, `_viewers`, `_share`… y `ranking.mine_position`.
+Las mismas vistas se pueden armar en «Vistas para superponer» de icu.live y traer con «Vista de la web».
+
 En el modo «Elemento suelto» se puede poner un **Título** chico encima del dato y elegir la **Animación** con que
 entra cada valor nuevo.
 
@@ -147,7 +154,7 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 El instalador se arma con Inno Setup 6 después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 installer\icu-live-obs.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.0 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con

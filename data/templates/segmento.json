@@ -1,0 +1,56 @@
+{
+ "name": "Zócalo del segmento",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "tools.moment_active",
+ "elements": [
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 900,
+   "w": 900,
+   "h": 120,
+   "color": "#8C000000",
+   "anim": "left"
+  },
+  {
+   "type": "rect",
+   "x": 60,
+   "y": 900,
+   "w": 10,
+   "h": 120,
+   "color": "#FF3FF29A",
+   "anim": "left"
+  },
+  {
+   "type": "text",
+   "x": 100,
+   "y": 910,
+   "w": 840,
+   "h": 64,
+   "text": "{tools.moment_label}",
+   "font": "Segoe UI",
+   "size": 48,
+   "bold": true,
+   "color": "#FFFFFFFF",
+   "align": "left",
+   "wrap": false,
+   "anim": "left"
+  },
+  {
+   "type": "text",
+   "x": 100,
+   "y": 974,
+   "w": 840,
+   "h": 36,
+   "text": "Desde las {tools.moment_since}",
+   "font": "Segoe UI",
+   "size": 24,
+   "bold": false,
+   "color": "#B3FFFFFF",
+   "align": "left",
+   "wrap": false,
+   "anim": "left"
+  }
+ ]
+}
