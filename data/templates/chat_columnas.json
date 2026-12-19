@@ -1,0 +1,79 @@
+{
+ "name": "Chat en 3 columnas",
+ "width": 1920,
+ "height": 1080,
+ "show_if": "chat.messages_1_active",
+ "elements": [
+  {
+   "type": "repeat",
+   "count": 5,
+   "x": 0,
+   "y": 0,
+   "dx": 0,
+   "dy": -100,
+   "elements": [
+    {
+     "type": "rect",
+     "x": 60,
+     "y": 930,
+     "w": 1200,
+     "h": 90,
+     "color": "#E60A1410",
+     "show_if": "chat.messages_{#}_active"
+    },
+    {
+     "type": "rect",
+     "x": 60,
+     "y": 930,
+     "w": 6,
+     "h": 90,
+     "color": "#FF3FF29A",
+     "show_if": "chat.messages_{#}_active"
+    },
+    {
+     "type": "image",
+     "x": 82,
+     "y": 943,
+     "w": 64,
+     "h": 64,
+     "src": "{chat.messages_{#}_photo}",
+     "round": true,
+     "anim": "slide",
+     "show_if": "chat.messages_{#}_active"
+    },
+    {
+     "type": "text",
+     "x": 162,
+     "y": 930,
+     "w": 250,
+     "h": 90,
+     "text": "{chat.messages_{#}_author}",
+     "font": "Segoe UI",
+     "size": 24,
+     "bold": true,
+     "color": "#FF3FF29A",
+     "align": "left",
+     "valign": "center",
+     "wrap": true,
+     "anim": "slide"
+    },
+    {
+     "type": "text",
+     "x": 424,
+     "y": 930,
+     "w": 820,
+     "h": 90,
+     "text": "{chat.messages_{#}_text}",
+     "font": "Segoe UI",
+     "size": 26,
+     "bold": false,
+     "color": "#FFFFFFFF",
+     "align": "left",
+     "valign": "center",
+     "wrap": true,
+     "anim": "slide"
+    }
+   ]
+  }
+ ]
+}

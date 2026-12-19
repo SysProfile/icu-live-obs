@@ -86,10 +86,16 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
 - **Repetidor**: `{"type": "repeat", "count": 4, "dx": 0, "dy": -112, "elements": [...]}` copia sus elementos
   `count` veces, corridos `dx`/`dy`; adentro, `{#}` se cambia por 1, 2, 3… (por ejemplo
   `{chat.messages_{#}_text}` y `"show_if": "chat.messages_{#}_active"`).
-- El plugin consulta solo las partes que usa la placa, cada «Actualizar cada» segundos (3 por defecto; la clave
-  tiene un límite de pedidos por minuto), y solo mientras la fuente se ve en algún lado. Las fuentes que comparten clave y
-  parte hacen una sola consulta por ciclo. Ante errores espera cada vez más (5 s, 10 s… hasta 60 s, o lo que diga
-  Retry-After); con la clave mala, cada 30 s.
+- **Tiempo real**: mientras la fuente se ve en algún lado, el plugin abre una sola conexión WebSocket por clave y el
+  servidor le manda solo las partes que usa la placa, cada vez que cambian (el chat y la encuesta al instante; los
+  números con cada medición). Las fuentes que comparten clave comparten la conexión. La clave necesita el formato
+  JSON habilitado en «Acceso remoto»; si no lo tiene, o si la conexión se corta, consulta por HTTP cada «Actualizar
+  cada» segundos (3 por defecto) hasta reconectar. Ante errores espera cada vez más (5 s, 10 s… hasta 60 s, o lo que
+  diga Retry-After); con la clave mala, cada 30 s. El Estado dice «Conectado en tiempo real» o «Conectado».
+- **Animación de entrada**: `"anim": "fade|slide|drop|left|right|pop|bounce"` en un texto o una imagen la hace entrar
+  así cada vez que cambia lo que muestra (un mensaje nuevo, un número nuevo). En un repetidor se anima solo la
+  primera copia (el mensaje nuevo); las demás solo corren.
+- **Grupos**: `"group": "chat"` en uno o varios elementos crea el atajo «mostrar u ocultar «chat»».
 - Si no llegan datos durante «Ocultar si no llegan datos en» (60 s por defecto, 0 = nunca), la placa se oculta en
   vez de quedar con números viejos. Una clave mala también la oculta.
 - Si el diseño JSON tiene un error, sigue al aire el anterior y el Estado lo avisa.
@@ -98,8 +104,25 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
   la propiedad «Fundido al aparecer y desaparecer» (300 ms por defecto, 0 = sin fundido).
 
 Plantillas: Canal, Chat, Encuesta, Meta y Destacado tienen el mismo diseño que los títulos GT de vMix del portal.
-Además están «Chat (últimos 4 mensajes, con foto)», «Encuesta con barras», «Meta con barra» y «Destacado con foto»
-(`chat_lista`, `encuesta_barras`, `meta_barra`, `destacado_foto`).
+Además están «Chat (últimos 4 mensajes, con foto)», «Chat en 3 columnas (foto, autor y mensaje)», «Encuesta con
+barras», «Meta con barra», «Destacado con foto» y «Ánimo del chat» (`chat_lista`, `chat_columnas`,
+`encuesta_barras`, `meta_barra`, `destacado_foto`, `animo`). El ánimo (`participation.mood_positive_pct`,
+`_negative_pct`, `_neutral_pct`, `_undefined_pct`) se cuenta desde que empezó el programa de la grilla o, sin
+programa, desde que empezó la transmisión.
+
+En el modo «Elemento suelto» se puede poner un **Título** chico encima del dato y elegir la **Animación** con que
+entra cada valor nuevo.
+
+## Atajos (teclado y Stream Deck)
+
+En OBS, Configuración → Atajos, cada fuente ICU.Live tiene:
+
+- «ICU.Live: mostrar u ocultar la placa» (con fundido);
+- «ICU.Live: congelar o seguir los datos» (deja lo que muestra hasta volver a pulsarlo);
+- «ICU.Live: mostrar u ocultar «nombre»» por cada `group` del diseño.
+
+Se les asigna una tecla. En el Stream Deck, la acción «Tecla de acceso rápido» (Hotkey) manda esa misma tecla; con el
+plugin de OBS del Stream Deck también se puede usar su acción de atajos.
 
 ## Compilar (Windows x64)
 

@@ -38,7 +38,8 @@
      "h": 64,
      "src": "{chat.messages_{#}_photo}",
      "round": true,
-     "show_if": "chat.messages_{#}_active"
+     "show_if": "chat.messages_{#}_active",
+     "anim": "slide"
     },
     {
      "type": "text",
@@ -52,7 +53,8 @@
      "bold": true,
      "color": "#FF3FF29A",
      "align": "left",
-     "wrap": false
+     "wrap": false,
+     "anim": "slide"
     },
     {
      "type": "text",
@@ -66,7 +68,8 @@
      "bold": false,
      "color": "#FFFFFFFF",
      "align": "left",
-     "wrap": false
+     "wrap": false,
+     "anim": "slide"
     }
    ]
   }

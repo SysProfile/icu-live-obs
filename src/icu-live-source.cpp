@@ -60,6 +60,8 @@ static const char *TEMPLATES[][2] = {
 	{"encuesta_barras", "Encuesta con barras"},
 	{"meta", "Meta"},
 	{"meta_barra", "Meta con barra"},
+	{"chat_columnas", "Chat en 3 columnas (foto, autor y mensaje)"},
+	{"animo", "Ánimo del chat"},
 	{"destacado", "Destacado"},
 	{"destacado_foto", "Destacado con foto"},
 };
@@ -744,6 +746,10 @@ struct Element {
 	uint32_t argb = 0xFFFFFFFF;
 	std::string text, font = "Segoe UI", align = "left", show_if;
 	std::string group; // atajos: los elementos con el mismo «group» se muestran u ocultan juntos
+	// Entrada animada cuando cambia lo que muestra (como en las vistas para superponer): fade, slide, drop, left, right,
+	// pop o bounce. En un repetidor solo se anima la primera copia (el mensaje nuevo; los demás solo corren)
+	std::string anim;
+	uint64_t anim_start = 0;
 	int size = 32;
 	bool bold = false, wrap = false;
 	// Solo textos: lo que se ve, los píxeles dibujados (BGRA) y su textura
@@ -856,6 +862,10 @@ static const char *SINGLE_FIELDS[][2] = {
 	{"{tools.goal_pct}", "Meta: porcentaje"},
 	{"{tools.featured_author}", "Destacado: autor"},
 	{"{tools.featured_text}", "Destacado: mensaje"},
+	{"{participation.mood_positive_pct} %", "Ánimo del chat: positivo"},
+	{"{participation.mood_negative_pct} %", "Ánimo del chat: negativo"},
+	{"{participation.mood_neutral_pct} %", "Ánimo del chat: neutro"},
+	{"{participation.mood_undefined_pct} %", "Ánimo del chat: indefinido"},
 };
 
 static std::string hex_argb(uint32_t abgr)
@@ -897,11 +907,35 @@ static std::string single_layout(obs_data_t *settings)
 	int pad = (int)obs_data_get_int(settings, "single_pad");
 	if (pad * 2 >= w)
 		pad = 0;
+	// Título encima del dato (Sergio, 18/12/2026, como en las vistas): más chico y un poco transparente
+	std::string title = obs_data_get_string(settings, "single_title");
+	int fsize = size > 0 ? size : 48, top = 0;
+	if (!title.empty()) {
+		int ts = fsize * 45 / 100 < 8 ? 8 : fsize * 45 / 100;
+		top = ts * 3 / 2;
+		if (top >= h)
+			top = 0;
+		obs_data_t *lt = obs_data_create();
+		obs_data_set_string(lt, "type", "text");
+		obs_data_set_int(lt, "x", pad);
+		obs_data_set_int(lt, "w", w - pad * 2);
+		obs_data_set_int(lt, "h", top ? top : h);
+		obs_data_set_string(lt, "text", title.c_str());
+		obs_data_set_string(lt, "font", face.empty() ? "Segoe UI" : face.c_str());
+		obs_data_set_int(lt, "size", ts);
+		obs_data_set_string(lt, "align", obs_data_get_string(settings, "single_align"));
+		uint32_t tc = (uint32_t)obs_data_get_int(settings, "single_color");
+		obs_data_set_string(lt, "color", hex_argb((tc & 0x00FFFFFF) | ((uint32_t)(((tc >> 24) & 0xFF) * 0.7f) << 24)).c_str());
+		obs_data_array_push_back(arr, lt);
+		obs_data_release(lt);
+	}
 	obs_data_t *t = obs_data_create();
 	obs_data_set_string(t, "type", "text");
 	obs_data_set_int(t, "x", pad);
+	obs_data_set_int(t, "y", top);
 	obs_data_set_int(t, "w", w - pad * 2);
-	obs_data_set_int(t, "h", h);
+	obs_data_set_int(t, "h", h - top);
+	obs_data_set_string(t, "anim", obs_data_get_string(settings, "single_anim"));
 	obs_data_set_string(t, "text", obs_data_get_string(settings, "single_text"));
 	obs_data_set_string(t, "font", face.empty() ? "Segoe UI" : face.c_str());
 	obs_data_set_int(t, "size", size > 0 ? size : 48);
@@ -1361,6 +1395,8 @@ void IcuSource::render_texts(TextRenderer &tr)
 		if (layout_gen != gen)
 			return; // cambió la placa mientras se dibujaba: la próxima vuelta la toma
 		Element &e = elements[j.index];
+		if (!e.anim.empty() && e.rendered && !j.text.empty() && j.text != e.shown)
+			e.anim_start = os_gettime_ns();
 		e.shown = j.text;
 		e.rendered = true;
 		e.pixels.swap(px);
@@ -1494,6 +1530,8 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 		e.argb = parse_color(obs_data_get_string(o, "color"), 0xFFFFFFFF);
 		e.show_if = with_index(obs_data_get_string(o, "show_if"), idx);
 		e.group = obs_data_get_string(o, "group");
+		if (idx.empty() || idx == "1")
+			e.anim = obs_data_get_string(o, "anim");
 		if (!e.show_if.empty())
 			collect_endpoints("{" + e.show_if + "}", eps);
 		if (e.is_text) {
@@ -1600,6 +1638,7 @@ void IcuSource::apply(obs_data_t *settings)
 					continue;
 				next[i].fill_now = o.fill_now;
 				next[i].shown = o.shown;
+				next[i].anim_start = o.anim_start;
 				next[i].rendered = o.rendered;
 				next[i].pixels.swap(o.pixels);
 				next[i].dirty = o.dirty;
@@ -1986,6 +2025,8 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_set_long_description(
 		text, "Texto fijo con datos entre llaves, por ejemplo «{channel.viewers:n} espectadores». Se puede usar "
 		      "cualquier campo de la API ({parte.campo}); «:n» separa los miles.");
+	obs_property_t *ttl = obs_properties_add_text(single, "single_title", "Título", OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(ttl, "Opcional: un rótulo chico encima del dato, por ejemplo «Espectadores».");
 	obs_properties_add_font(single, "single_font", "Tipografía");
 	obs_properties_add_color_alpha(single, "single_color", "Color del texto");
 	obs_property_t *bg = obs_properties_add_color_alpha(single, "single_bg", "Color del fondo");
@@ -2002,6 +2043,16 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_set_long_description(pad, "A los costados del texto.");
 	obs_property_t *wrap = obs_properties_add_bool(single, "single_wrap", "Varios renglones");
 	obs_property_set_long_description(wrap, "Partir el texto en renglones si no entra en el ancho.");
+	obs_property_t *an = obs_properties_add_list(single, "single_anim", "Animación", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(an, "Sin animación", "");
+	obs_property_list_add_string(an, "Aparecer", "fade");
+	obs_property_list_add_string(an, "Subir", "slide");
+	obs_property_list_add_string(an, "Bajar", "drop");
+	obs_property_list_add_string(an, "Desde la izquierda", "left");
+	obs_property_list_add_string(an, "Desde la derecha", "right");
+	obs_property_list_add_string(an, "Crecer", "pop");
+	obs_property_list_add_string(an, "Rebotar", "bounce");
+	obs_property_set_long_description(an, "Cómo entra el texto cada vez que cambia (un mensaje nuevo, un número nuevo).");
 	obs_property_t *sif = obs_properties_add_text(single, "single_show_if", "Mostrar solo si", OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(
 		sif, "Opcional: un campo (por ejemplo polls.poll_active); el elemento se ve solo si trae algo.");
@@ -2114,8 +2165,44 @@ static void apply_pixels(Element &e)
 	e.dirty = false;
 }
 
-static void draw_texture(Element &e, float opacity)
+// Cómo se ve la entrada animada en este momento: corrimiento, escala y opacidad (0,45 s)
+struct AnimPose {
+	float dx = 0, dy = 0, scale = 1, alpha = 1;
+};
+
+static AnimPose anim_pose(const Element &e, uint64_t now)
 {
+	AnimPose a;
+	if (e.anim.empty() || !e.anim_start)
+		return a;
+	float p = (float)((now - e.anim_start) / 1e9) / 0.45f;
+	if (p >= 1)
+		return a;
+	if (p < 0)
+		p = 0;
+	float q = 1 - p, ease = 1 - q * q * q; // sale rápido y frena
+	a.alpha = ease;
+	if (e.anim == "slide")
+		a.dy = q * q * e.h * 0.6f;
+	else if (e.anim == "drop")
+		a.dy = -q * q * e.h * 0.6f;
+	else if (e.anim == "left")
+		a.dx = -q * q * (e.w < 400 ? e.w : 400) * 0.5f;
+	else if (e.anim == "right")
+		a.dx = q * q * (e.w < 400 ? e.w : 400) * 0.5f;
+	else if (e.anim == "pop")
+		a.scale = 0.6f + 0.4f * ease;
+	else if (e.anim == "bounce") {
+		// Pasa un poco del tamaño y vuelve (como easeOutBack)
+		float c = 1.70158f, x = p - 1;
+		a.scale = 0.5f + 0.5f * (1 + (c + 1) * x * x * x + c * x * x);
+	}
+	return a;
+}
+
+static void draw_texture(Element &e, float opacity, const AnimPose &pose = AnimPose())
+{
+	opacity *= pose.alpha;
 	if (!e.tex || opacity <= 0)
 		return;
 	gs_effect_t *eff = fade_effect ? fade_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
@@ -2125,7 +2212,13 @@ static void draw_texture(Element &e, float opacity)
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA); // la textura viene premultiplicada
 	gs_matrix_push();
-	gs_matrix_translate3f(e.x, e.y, 0.0f);
+	if (pose.scale != 1) {
+		// Escala desde el centro del elemento
+		gs_matrix_translate3f(e.x + pose.dx + e.w / 2, e.y + pose.dy + e.h / 2, 0.0f);
+		gs_matrix_scale3f(pose.scale, pose.scale, 1.0f);
+		gs_matrix_translate3f(-e.w / 2, -e.h / 2, 0.0f);
+	} else
+		gs_matrix_translate3f(e.x + pose.dx, e.y + pose.dy, 0.0f);
 	while (gs_effect_loop(eff, "Draw"))
 		gs_draw_sprite(e.tex, 0, (uint32_t)e.w, (uint32_t)e.h);
 	gs_matrix_pop();
@@ -2174,7 +2267,7 @@ static void icu_render(void *p, gs_effect_t *)
 			e.alpha = step_alpha(e.alpha, on, dt, s->fade_s);
 			if (pending_empty && e.alpha <= 0)
 				apply_pixels(e);
-			draw_texture(e, e.alpha * s->plate_alpha);
+			draw_texture(e, e.alpha * s->plate_alpha, anim_pose(e, now));
 			continue;
 		}
 		e.alpha = step_alpha(e.alpha, shown(e.show_if) && group_on(e), dt, s->fade_s);

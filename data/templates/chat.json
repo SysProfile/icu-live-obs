@@ -31,7 +31,8 @@
    "bold": true,
    "color": "#FF3FF29A",
    "align": "left",
-   "wrap": false
+   "wrap": false,
+   "anim": "slide"
   },
   {
    "type": "text",
@@ -45,7 +46,8 @@
    "bold": false,
    "color": "#FFFFFFFF",
    "align": "left",
-   "wrap": true
+   "wrap": true,
+   "anim": "slide"
   }
  ],
  "show_if": "chat.messages_1_active"
