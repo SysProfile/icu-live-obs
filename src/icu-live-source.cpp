@@ -373,7 +373,9 @@ static void fetch_shared(const std::string &base, const std::string &key, const 
 			return;
 	}
 	int code = 0, retry_after = 0;
-	std::string body = http_get(base + ep + "?format=vmix", key, code, retry_after, cancel);
+	bool is_view = key.compare(0, 5, "view:") == 0;
+	std::string body = is_view ? http_get(base + "view/" + key.substr(5) + "?plugin=1&rows=" + ep, "", code, retry_after, cancel)
+				   : http_get(base + ep + "?format=vmix", key, code, retry_after, cancel);
 	if (stop)
 		return; // cancelado al cerrar: no cuenta como error
 	DataMap fresh;
@@ -391,8 +393,10 @@ static void fetch_shared(const std::string &base, const std::string &key, const 
 		e->err = ep + ": respuesta no válida";
 	else if (code == 401)
 		e->err = "La clave no es válida";
+	else if (code == 404 && is_view)
+		e->err = "La vista no existe o está deshabilitada";
 	else if (code == 403)
-		e->err = ep + ": la clave no tiene permiso para esta parte";
+		e->err = ep + (is_view ? ": la vista no usa esta parte" : ": la clave no tiene permiso para esta parte");
 	else if (code == 429)
 		e->err = "Demasiadas consultas con esta clave: se espera y se reintenta";
 	else
@@ -438,6 +442,7 @@ static std::vector<std::shared_ptr<WsConn>> ws_all;             // todas (para e
 static std::atomic<bool> ws_unloading{false};
 
 static void source_poke(void *src); // avisa a una fuente que llegaron datos (definida más abajo)
+static void source_view_refresh(void *src); // la vista de la web cambió: hay que pedir su diseño de nuevo
 
 static void ws_close_handles(WsConn &c)
 {
@@ -506,6 +511,12 @@ static void ws_message(WsConn &c, const std::string &msg)
 			changed = true;
 		}
 		obs_data_release(d);
+	} else if (type == "layout") {
+		// La vista cambió en la web: las fuentes que la muestran vuelven a pedir su diseño
+		std::lock_guard<std::mutex> g(ws_lock);
+		for (auto &w : ws_wants)
+			if (w.second.base == c.base && w.second.key == c.key)
+				source_view_refresh(w.first);
 	} else if (type == "rows_denied") {
 		// La lista de partes son textos sueltos (obs_data no los lee): se buscan en el JSON
 		size_t p = msg.find("\"eps\"");
@@ -539,7 +550,9 @@ static int ws_session(WsConn &c)
 	std::string list;
 	for (const auto &ep : c.eps)
 		list += (list.empty() ? "" : ",") + ep;
-	std::wstring path = to_wide("/ws/live?part=rows&eps=" + list);
+	// Vista guardada (clave «view:<UUID>»): va en la dirección, sin cabecera de clave
+	bool is_view = c.key.compare(0, 5, "view:") == 0;
+	std::wstring path = to_wide("/ws/live?part=rows&eps=" + list + (is_view ? "&view=" + c.key.substr(5) : ""));
 	HINTERNET ses = WinHttpOpen(L"ICU.Live OBS/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
 				    WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!ses)
@@ -560,8 +573,9 @@ static int ws_session(WsConn &c)
 		DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
 		WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
 		WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0);
-		std::wstring headers = to_wide("X-API-Key: " + c.key + "\r\n");
-		if (WinHttpSendRequest(req, headers.c_str(), (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+		std::wstring headers = is_view ? L"" : to_wide("X-API-Key: " + c.key + "\r\n");
+		if (WinHttpSendRequest(req, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+				       headers.empty() ? 0 : (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
 		    WinHttpReceiveResponse(req, nullptr)) {
 			DWORD st = 0, len = sizeof(st);
 			WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -752,6 +766,7 @@ struct Element {
 	uint64_t anim_start = 0;
 	int size = 32;
 	bool bold = false, wrap = false;
+	bool shadow = false; // sombra negra detrás del texto (como el text-shadow de las vistas de la web)
 	// Solo textos: lo que se ve, los píxeles dibujados (BGRA) y su textura
 	std::string shown;
 	bool rendered = false;
@@ -837,7 +852,10 @@ static void collect_endpoints(const std::string &s, std::set<std::string> &eps)
 		size_t dot = s.find('.', i), end = s.find('}', i);
 		if (dot == std::string::npos || end == std::string::npos || dot > end)
 			continue;
-		std::string ep = s.substr(i + 1, dot - i - 1);
+		size_t from = i + 1;
+		if (from < dot && s[from] == '!') // «!parte.campo»: show_if negado
+			from++;
+		std::string ep = s.substr(from, dot - from);
 		// Solo las partes que tiene la API: un diseño ajeno no puede hacer consultas a otras rutas con la clave
 		static const std::set<std::string> known = {"channel", "chat", "polls", "tools", "schedule", "participation"};
 		if (known.count(ep))
@@ -1136,6 +1154,14 @@ struct TextRenderer {
 		rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 		rt->BeginDraw();
 		rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+		if (e.shadow) {
+			// Sombra: el mismo texto en negro, corrido hacia abajo (los emojis como imagen no llevan sombra)
+			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> sb;
+			rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.75f * c.a), sb.GetAddressOf());
+			float off = size / 20.0f < 1.0f ? 1.0f : size / 20.0f;
+			if (spots.empty())
+				rt->DrawTextLayout(D2D1::Point2F(off * 0.5f, off), layout.Get(), sb.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		}
 		// ENABLE_COLOR_FONT: emojis de color; DirectWrite busca solo otra fuente para lo que no tenga la elegida
 		rt->DrawTextLayout(D2D1::Point2F(0, 0), layout.Get(), brush.Get(),
 				   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -1409,6 +1435,12 @@ struct IcuSource {
 	int interval_s = 3, hide_after_s = 60;
 	uint64_t config_version = 0;
 	uint64_t data_gen = 0; // sube cuando llega algo por WebSocket
+	// Vista de la web (modo «view»): su diseño lo traduce el servidor; se pide al empezar, cuando avisa que cambió y
+	// cada 5 minutos
+	std::string view_id, view_rev;
+	std::atomic<bool> view_refresh{false};
+	uint64_t view_next = 0;
+	void fetch_view(const std::string &b);
 
 	// Atajos (Configuración > Atajos de OBS, o una tecla del Stream Deck): la placa entera, congelar los datos y cada
 	// grupo de elementos («group» en el diseño)
@@ -1547,6 +1579,63 @@ void IcuSource::render_texts(TextRenderer &tr)
 	}
 }
 
+// Pide el diseño de la vista; si cambió, lo guarda en la fuente y lo aplica
+void IcuSource::fetch_view(const std::string &b)
+{
+	std::string vid;
+	{
+		std::lock_guard<std::mutex> g(wlock);
+		vid = view_id;
+		view_next = os_gettime_ns() + 300ULL * 1000000000ULL;
+	}
+	view_refresh = false;
+	if (vid.empty())
+		return;
+	int code = 0, retry = 0;
+	std::string body = http_get(b + "view/" + vid + "?plugin=1", "", code, retry, &cancel);
+	std::string err;
+	obs_data_t *root = code == 200 ? obs_data_create_from_json(body.c_str()) : nullptr;
+	if (code == 404)
+		err = "La vista no existe o está deshabilitada";
+	else if (code == 409)
+		err = "La pantalla del conductor no se puede usar en OBS: elegí una vista para superponer";
+	else if (code != 200 || !root)
+		err = code ? "No se pudo traer el diseño de la vista (" + std::to_string(code) + ")" : "Sin conexión con la API";
+	if (!err.empty()) {
+		if (root)
+			obs_data_release(root);
+		std::lock_guard<std::mutex> g(lock);
+		status = err;
+		if (code == 404 || code == 409)
+			layout_error = err;
+		if (code != 404 && code != 409) {
+			std::lock_guard<std::mutex> g2(wlock);
+			view_next = os_gettime_ns() + 30ULL * 1000000000ULL; // reintento más pronto
+		}
+		return;
+	}
+	std::string rev = obs_data_get_string(root, "rev");
+	obs_data_t *lay = obs_data_get_obj(root, "layout");
+	std::string json = lay ? obs_data_get_json(lay) : "";
+	if (lay)
+		obs_data_release(lay);
+	obs_data_release(root);
+	bool same;
+	{
+		std::lock_guard<std::mutex> g(wlock);
+		same = rev == view_rev && !rev.empty();
+		view_rev = rev;
+	}
+	if (same || json.empty() || !source)
+		return;
+	obs_data_t *st = obs_source_get_settings(source);
+	if (json != obs_data_get_string(st, "view_layout")) {
+		obs_data_set_string(st, "view_layout", json.c_str());
+		obs_source_update(source, st);
+	}
+	obs_data_release(st);
+}
+
 void IcuSource::fetch_loop()
 {
 	HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1568,6 +1657,14 @@ void IcuSource::fetch_loop()
 				cv = config_version;
 				dg = data_gen;
 			}
+			// Vista de la web: su diseño al empezar, cuando el servidor avisa que cambió y cada 5 minutos
+			bool want_view;
+			{
+				std::lock_guard<std::mutex> g(wlock);
+				want_view = !view_id.empty() && showing && (view_refresh || os_gettime_ns() >= view_next);
+			}
+			if (want_view && !stop)
+				fetch_view(b);
 			// Tiempo real: mientras la fuente se ve, su dirección, clave y partes entran en la conexión compartida
 			if (!k.empty() && !eps.empty() && showing && !stop) {
 				WsWant w{b, k, eps};
@@ -1602,7 +1699,7 @@ void IcuSource::fetch_loop()
 			}
 			std::unique_lock<std::mutex> g(wlock);
 			wake.wait_for(g, std::chrono::seconds(every),
-				      [&] { return stop.load() || config_version != cv || data_gen != dg; });
+				      [&] { return stop.load() || config_version != cv || data_gen != dg || view_refresh.load(); });
 		}
 	}
 	if (SUCCEEDED(co))
@@ -1685,6 +1782,7 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 				e.size = (int)clampf((double)obs_data_get_int(o, "size"), 4, 1000);
 			e.bold = obs_data_get_bool(o, "bold");
 			e.wrap = obs_data_get_bool(o, "wrap");
+			e.shadow = obs_data_get_bool(o, "shadow");
 			if (*obs_data_get_string(o, "align"))
 				e.align = obs_data_get_string(o, "align");
 			if (*obs_data_get_string(o, "valign"))
@@ -1748,11 +1846,37 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 	}
 }
 
+// El UUID de una vista en lo que se pegó (el enlace entero o solo el UUID); vacío si no hay
+static std::string view_uuid(const std::string &raw)
+{
+	static const char *pat = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
+	for (size_t i = 0; i + 36 <= raw.size(); i++) {
+		bool ok = true;
+		for (size_t j = 0; j < 36 && ok; j++) {
+			char c = raw[i + j];
+			ok = pat[j] == '-' ? c == '-' : isxdigit((unsigned char)c) != 0;
+		}
+		if (ok) {
+			std::string u = raw.substr(i, 36);
+			for (auto &c : u)
+				c = (char)tolower((unsigned char)c);
+			return u;
+		}
+	}
+	return "";
+}
+
 void IcuSource::apply(obs_data_t *settings)
 {
-	std::string layout = strcmp(obs_data_get_string(settings, "mode"), "single") == 0
-				     ? single_layout(settings)
-				     : std::string(obs_data_get_string(settings, "layout"));
+	std::string mode = obs_data_get_string(settings, "mode");
+	bool is_view = mode == "view";
+	std::string vid = is_view ? view_uuid(obs_data_get_string(settings, "view_url")) : "";
+	// Vista de la web: el diseño lo trae el servidor (se guarda en la fuente para arrancar sin esperar la consulta)
+	std::string layout = mode == "single" ? single_layout(settings)
+			     : is_view	      ? std::string(obs_data_get_string(settings, "view_layout"))
+					      : std::string(obs_data_get_string(settings, "layout"));
+	if (is_view && layout.empty())
+		layout = "{\"width\":1920,\"height\":1080,\"elements\":[]}";
 	obs_data_t *root = obs_data_create_from_json(layout.c_str());
 	std::vector<Element> next;
 	std::string sif;
@@ -1826,8 +1950,8 @@ void IcuSource::apply(obs_data_t *settings)
 		obs_data_set_string(settings, "key", "");
 	}
 	std::string ref = obs_data_get_string(settings, "key_ref");
-	std::string k = load_key(ref);
-	bool k_missing_here = !ref.empty() && k.empty();
+	std::string k = is_view ? (vid.empty() ? "" : "view:" + vid) : load_key(ref);
+	bool k_missing_here = !is_view && !ref.empty() && k.empty();
 	std::string b_check = obs_data_get_string(settings, "base_url");
 	bool base_ok = base_allowed(b_check);
 	if (!base_ok)
@@ -1839,6 +1963,11 @@ void IcuSource::apply(obs_data_t *settings)
 			b += '/';
 		int every = (int)obs_data_get_int(settings, "interval");
 		int hide_after = (int)obs_data_get_int(settings, "hide_after");
+		if (vid != view_id) {
+			view_id = vid;
+			view_rev.clear();
+			view_next = 0;
+		}
 		if (root) {
 			base = b;
 			key = k;
@@ -1860,6 +1989,8 @@ void IcuSource::apply(obs_data_t *settings)
 			layout_error = "La dirección de la API tiene que ser https://cdn.icu.live/… (por ejemplo https://cdn.icu.live/v1/)";
 		else if (k_missing_here)
 			layout_error = "La clave guardada no se puede leer en esta PC o con este usuario: pegala de nuevo";
+		else if (is_view && vid.empty())
+			layout_error = "Pegá el enlace de la vista (Vistas para superponer > Copiar enlace)";
 	}
 	wake.notify_all();
 }
@@ -1881,6 +2012,13 @@ static std::string read_template(const char *name)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fuente de OBS
+
+static void source_view_refresh(void *src)
+{
+	auto *s = (IcuSource *)src;
+	s->view_refresh = true;
+	s->wake.notify_all();
+}
 
 static void source_poke(void *src)
 {
@@ -2079,11 +2217,23 @@ static bool gt_chosen(obs_properties_t *props, obs_property_t *, obs_data_t *set
 	return true;
 }
 
+static void show_mode(obs_properties_t *props, obs_data_t *settings)
+{
+	std::string m = obs_data_get_string(settings, "mode");
+	bool view = m == "view";
+	obs_property_set_visible(obs_properties_get(props, "grp_card"), m != "single" && !view);
+	obs_property_set_visible(obs_properties_get(props, "grp_single"), m == "single");
+	obs_property_set_visible(obs_properties_get(props, "grp_view"), view);
+	// La vista no usa clave: el enlace ya da acceso a lo que muestra
+	obs_property_set_visible(obs_properties_get(props, "key"), !view);
+	obs_property_t *ki = obs_properties_get(props, "key_info");
+	if (ki)
+		obs_property_set_visible(ki, !view);
+}
+
 static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
-	bool single = strcmp(obs_data_get_string(settings, "mode"), "single") == 0;
-	obs_property_set_visible(obs_properties_get(props, "grp_card"), !single);
-	obs_property_set_visible(obs_properties_get(props, "grp_single"), single);
+	show_mode(props, settings);
 	return true;
 }
 
@@ -2130,6 +2280,7 @@ static obs_properties_t *icu_properties(void *p)
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(mode, "Tarjeta (placa armada)", "card");
 	obs_property_list_add_string(mode, "Elemento suelto", "single");
+	obs_property_list_add_string(mode, "Vista de la web", "view");
 	obs_property_set_modified_callback(mode, mode_changed);
 
 	// Tarjeta
@@ -2200,6 +2351,14 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_set_long_description(
 		sif, "Opcional: un campo (por ejemplo polls.poll_active); el elemento se ve solo si trae algo.");
 	obs_properties_add_group(props, "grp_single", "Elemento", OBS_GROUP_NORMAL, single);
+
+	// Vista de la web: la que se arma en icu.live > Integración > Vistas para superponer
+	obs_properties_t *view = obs_properties_create();
+	obs_property_t *vu = obs_properties_add_text(view, "view_url", "Enlace", OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(
+		vu, "El enlace de la vista (icu.live > Integración > Vistas para superponer). La placa se dibuja como en "
+		    "la web y se actualiza sola cuando la cambiás ahí; los datos llegan en tiempo real. No hace falta clave.");
+	obs_properties_add_group(props, "grp_view", "Vista", OBS_GROUP_NORMAL, view);
 
 	// Conexión
 	obs_properties_t *conn = obs_properties_create();
@@ -2378,8 +2537,11 @@ static void icu_render(void *p, gs_effect_t *)
 	auto shown = [&](const std::string &field) {
 		if (field.empty())
 			return true;
-		auto it = s->data.find(field);
-		return it != s->data.end() && truthy(it->second);
+		// «!campo»: se muestra si el campo NO trae nada (por ejemplo «¡Meta alcanzada!» y «Faltan…»)
+		bool neg = field[0] == '!';
+		auto it = s->data.find(neg ? field.substr(1) : field);
+		bool v = it != s->data.end() && truthy(it->second);
+		return neg ? !v : v;
 	};
 	uint64_t now = os_gettime_ns();
 	float dt = s->last_render ? (float)((now - s->last_render) / 1e9) : 0.0f;
