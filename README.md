@@ -32,6 +32,10 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
      (espectadores, puesto, último mensaje…) y se pueden escribir textos fijos alrededor, por ejemplo
      `👀 {channel.viewers:n}`. Se eligen letra, color, fondo (transparente = sin fondo), alineación, ancho, alto,
      margen, si parte en renglones y «Mostrar solo si».
+   - **Vista de la web**: se pega el enlace de una vista armada en el panel (Integración > Vistas para superponer) y
+     la placa se dibuja como en la web: elementos, posiciones, colores, títulos y animación. No hace falta clave:
+     el enlace da acceso solo a lo que muestra esa vista. Si la vista se cambia en el panel, la fuente la actualiza
+     sola. La pantalla del conductor no se puede usar en OBS.
 
 ### Importar un título GT de vMix
 
@@ -143,7 +147,7 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 El instalador se arma con Inno Setup 6 después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.1 installer\icu-live-obs.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
