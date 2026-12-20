@@ -44,9 +44,9 @@
     {
      "type": "text",
      "x": 166,
-     "y": 926,
+     "y": 922,
      "w": 870,
-     "h": 38,
+     "h": 34,
      "text": "{chat.messages_{#}_author}",
      "font": "Segoe UI",
      "size": 24,
@@ -59,16 +59,17 @@
     {
      "type": "text",
      "x": 166,
-     "y": 962,
+     "y": 956,
      "w": 870,
-     "h": 50,
+     "h": 62,
      "text": "{chat.messages_{#}_text}",
      "font": "Segoe UI",
-     "size": 28,
+     "size": 26,
      "bold": false,
      "color": "#FFFFFFFF",
      "align": "left",
-     "wrap": false,
+     "valign": "top",
+     "wrap": true,
      "anim": "slide"
     }
    ]
