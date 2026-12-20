@@ -3,6 +3,19 @@
 Plugin de OBS Studio que agrega la fuente **ICU.Live**: una placa armada por elementos (rectángulos, formas, textos e imágenes, dibujados con DirectWrite: emojis de color incluidos) que
 se llena con los datos en vivo de la API de ICU.Live (`https://cdn.icu.live/v1/<parte>?format=vmix`, con la clave en la cabecera `X-API-Key`).
 
+<table>
+<tr>
+<td><img src="docs/img/canal.png" width="420" alt="Plantilla Canal"><br>Canal</td>
+<td><img src="docs/img/chat-3-columnas.png" width="420" alt="Chat con foto en 3 columnas"><br>Chat con foto: 3 columnas</td>
+</tr>
+<tr>
+<td><img src="docs/img/encuesta-barras.png" width="420" alt="Encuesta con barras"><br>Encuesta con barras</td>
+<td><img src="docs/img/meta-barra.png" width="420" alt="Meta con barra"><br>Meta con barra</td>
+</tr>
+</table>
+
+Las imágenes de este README son ejemplos con datos ficticios.
+
 ## Descargar e instalar
 
 1. Bajá **`ICU.Live-OBS-<versión>-Instalador.exe`** de la última versión:
@@ -26,8 +39,10 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
    Windows. La clave viaja en la cabecera `X-API-Key`, no en la URL, solo hacia `https://cdn.icu.live` y sin
    seguir redirecciones.
 3. Elegir el **tipo**:
-   - **Tarjeta**: una placa armada. Se elige una **plantilla** (Canal, Chat, Encuesta, Meta, Destacado) y se puede
-     editar su **diseño** (JSON). Abrir Propiedades no pisa lo editado; solo elegir otra plantilla lo reemplaza.
+   - **Tarjeta**: una placa armada. Se elige una **plantilla** (Canal, Chat, Encuesta, Meta, Destacado y las demás
+     de la lista) y se puede editar su **diseño** (JSON). Abrir Propiedades no pisa lo editado; solo elegir otra
+     plantilla lo reemplaza. Todas las plantillas tienen además un **Estilo** (letra, tamaño, sombra, animación y
+     colores; ver abajo).
    - **Elemento suelto**: un solo texto, sin JSON. «Agregar dato» suma al texto un campo de la API
      (espectadores, puesto, último mensaje…) y se pueden escribir textos fijos alrededor, por ejemplo
      `👀 {channel.viewers:n}`. Se eligen letra, color, fondo (transparente = sin fondo), alineación, ancho, alto,
@@ -36,6 +51,59 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
      la placa se dibuja como en la web: elementos, posiciones, colores, títulos y animación. No hace falta clave:
      el enlace da acceso solo a lo que muestra esa vista. Si la vista se cambia en el panel, la fuente la actualiza
      sola. La pantalla del conductor no se puede usar en OBS.
+
+### Chat con foto: cantidad, columnas y sentido
+
+La plantilla **Chat con foto (cantidad, columnas y sentido)** muestra los últimos mensajes con la foto, el autor y el
+texto, y se arma con estas opciones (al cambiarlas se vuelve a armar el diseño JSON):
+
+- **Mensajes**: de 1 a 12.
+- **Columnas**: de 1 a 4. Con 3 mensajes y 3 columnas queda una sola fila a lo ancho de la pantalla.
+- **Sentido**: el más nuevo abajo (los anteriores suben), arriba (bajan), a la izquierda o a la derecha (corren
+  hacia el otro lado).
+- **Ubicación**: abajo o arriba de la pantalla.
+
+Un mensaje largo pasa a dos renglones (tres con 3 o 4 columnas) en lugar de achicarse en uno solo.
+
+<table>
+<tr>
+<td><img src="docs/img/chat-4-columna.png" width="420" alt="4 mensajes en una columna"><br>4 mensajes, 1 columna, el más nuevo abajo</td>
+<td><img src="docs/img/chat-6-columna.png" width="420" alt="6 mensajes en una columna"><br>6 mensajes, 1 columna</td>
+</tr>
+<tr>
+<td><img src="docs/img/chat-3-columnas.png" width="420" alt="3 mensajes en 3 columnas"><br>3 mensajes, 3 columnas, el más nuevo a la izquierda</td>
+<td><img src="docs/img/chat-2-columnas-arriba.png" width="420" alt="4 mensajes en 2 columnas arriba"><br>4 mensajes, 2 columnas, arriba de la pantalla</td>
+</tr>
+</table>
+
+### Estilo (todas las plantillas)
+
+En una **Tarjeta**, debajo de la plantilla, se cambia el aspecto de cualquier plantilla (también de la
+«Personalizada» y de un título GT importado) sin tocar el JSON:
+
+- **Letra**: cualquier fuente instalada. Si se elige negrita, todos los textos van en negrita.
+- **Tamaño**: de 50 % a 200 % para todos los textos (si un texto no entra en su caja, se achica solo).
+- **Sombra en los textos**.
+- **Animación**: la de la plantilla, sin animación, aparece de a poco, sube, baja, entra por la izquierda o por la
+  derecha, crece o rebota.
+- **Colores** (con transparencia), por papel: **Fondo** (las cajas), **Acento** (barras y rayas), **Títulos**
+  (títulos, autores del chat y números destacados), **Texto**, **Texto secundario** (aclaraciones) y **Fondo de
+  barras** (la parte vacía de las barras de progreso y de las encuestas). Cada color de la paleta de ICU.Live que usa
+  la plantilla pasa al que se eligió; los demás colores quedan como están.
+
+<table>
+<tr>
+<td><img src="docs/img/canal.png" width="420" alt="Canal con el estilo de fábrica"><br>Canal, estilo de fábrica</td>
+<td><img src="docs/img/canal-estilo.png" width="420" alt="Canal con Georgia y amarillo"><br>Georgia, títulos y acento amarillos, fondo gris</td>
+</tr>
+<tr>
+<td><img src="docs/img/encuesta-barras.png" width="420" alt="Encuesta con el estilo de fábrica"><br>Encuesta con barras, estilo de fábrica</td>
+<td><img src="docs/img/encuesta-barras-estilo.png" width="420" alt="Encuesta con acento rojo"><br>Acento y títulos rojos, fondo azul</td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/img/estilo-georgia-amarillo.png" width="420" alt="Chat con Georgia, títulos amarillos y sombra"><br>Chat con foto: Georgia, títulos amarillos y sombra</td>
+</tr>
+</table>
 
 ### Importar un título GT de vMix
 
@@ -93,8 +161,8 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
 - **Tiempo real**: mientras la fuente se ve en algún lado, el plugin abre una sola conexión WebSocket por clave y el
   servidor le manda solo las partes que usa la placa, cada vez que cambian (el chat y la encuesta al instante; los
   números con cada medición). Las fuentes que comparten clave comparten la conexión. La clave necesita el formato
-  JSON habilitado en «Acceso remoto»; si no lo tiene, o si la conexión se corta, consulta por HTTP cada «Actualizar
-  cada» segundos (3 por defecto) hasta reconectar. Ante errores espera cada vez más (5 s, 10 s… hasta 60 s, o lo que
+  JSON habilitado en «Acceso remoto»; si no lo tiene, o si la conexión se corta, consulta por HTTP cada «Si se corta
+  el tiempo real, consultar cada» segundos (3 por defecto) hasta reconectar. Ante errores espera cada vez más (5 s, 10 s… hasta 60 s, o lo que
   diga Retry-After); con la clave mala, cada 30 s. El Estado dice «Conectado en tiempo real» o «Conectado».
 - **Animación de entrada**: `"anim": "fade|slide|drop|left|right|pop|bounce"` en un texto o una imagen la hace entrar
   así cada vez que cambia lo que muestra (un mensaje nuevo, un número nuevo). En un repetidor se anima solo la
@@ -110,7 +178,7 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
   la propiedad «Fundido al aparecer y desaparecer» (300 ms por defecto, 0 = sin fundido).
 
 Plantillas: Canal, Chat, Encuesta, Meta y Destacado tienen el mismo diseño que los títulos GT de vMix del portal.
-Además están «Chat (últimos 4 mensajes, con foto)», «Chat en 3 columnas (foto, autor y mensaje)», «Encuesta con
+Además están «Chat con foto (cantidad, columnas y sentido)», «Chat en 3 columnas (foto, autor y mensaje)», «Encuesta con
 barras», «Meta con barra», «Destacado con foto» y «Ánimo del chat» (`chat_lista`, `chat_columnas`,
 `encuesta_barras`, `meta_barra`, `destacado_foto`, `animo`). El ánimo (`participation.mood_positive_pct`,
 `_negative_pct`, `_neutral_pct`, `_undefined_pct`) se cuenta desde que empezó el programa de la grilla o, sin
