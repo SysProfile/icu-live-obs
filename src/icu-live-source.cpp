@@ -55,7 +55,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 static const char *TEMPLATES[][2] = {
 	{"canal", "Canal"},
 	{"chat", "Chat"},
-	{"chat_lista", "Chat (últimos 4 mensajes, con foto)"},
+	{"chat_lista", "Chat con foto (cantidad, columnas y sentido)"},
 	{"encuesta", "Encuesta"},
 	{"encuesta_barras", "Encuesta con barras"},
 	{"meta", "Meta"},
@@ -2189,20 +2189,133 @@ static void icu_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "single_w", 800);
 	obs_data_set_default_int(settings, "single_h", 100);
 	obs_data_set_default_int(settings, "single_pad", 0);
+	obs_data_set_default_int(settings, "chat_count", 4);
+	obs_data_set_default_int(settings, "chat_cols", 1);
+	obs_data_set_default_string(settings, "chat_order", "up");
+	obs_data_set_default_string(settings, "chat_pos", "bottom");
+	// Colores de OBS: 0xAABBGGRR
+	obs_data_set_default_int(settings, "chat_bg", 0xE610140A);
+	obs_data_set_default_int(settings, "chat_bar", 0xFF9AF23F);
+	obs_data_set_default_int(settings, "chat_author", 0xFF9AF23F);
+	obs_data_set_default_int(settings, "chat_text", 0xFFFFFFFF);
+}
+
+// Plantilla «Chat con foto»: el diseño se arma con la cantidad de mensajes, las columnas, el sentido y la ubicación
+// elegidos. Cada mensaje es una caja con foto, autor y texto (hasta dos renglones; no se achica a un renglón).
+static std::string obs_color_hex(obs_data_t *settings, const char *name)
+{
+	uint32_t v = (uint32_t)obs_data_get_int(settings, name);
+	char b[16];
+	snprintf(b, sizeof(b), "#%02X%02X%02X%02X", (v >> 24) & 0xFF, v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF);
+	return b;
+}
+
+static std::string build_chat_list(obs_data_t *settings)
+{
+	std::string c_bg = obs_color_hex(settings, "chat_bg"), c_bar = obs_color_hex(settings, "chat_bar"),
+		    c_author = obs_color_hex(settings, "chat_author"), c_text = obs_color_hex(settings, "chat_text");
+	int count = (int)clampf((double)obs_data_get_int(settings, "chat_count"), 1, 12);
+	int cols = (int)clampf((double)obs_data_get_int(settings, "chat_cols"), 1, 4);
+	if (cols > count)
+		cols = count;
+	std::string order = obs_data_get_string(settings, "chat_order");
+	bool top = strcmp(obs_data_get_string(settings, "chat_pos"), "top") == 0;
+	int rows = (count + cols - 1) / cols;
+	const int margin = 60, gapx = 20, gapy = 12;
+	int cw = (1920 - 2 * margin - (cols - 1) * gapx) / cols;
+	int pitch = (1080 - 2 * margin + gapy) / rows;
+	// Con 3 o 4 columnas la caja es angosta: un renglón más de alto para que el mensaje largo no se achique
+	int max_pitch = cols >= 3 ? 148 : 112;
+	if (pitch > max_pitch)
+		pitch = max_pitch;
+	int ch = pitch - gapy;
+	int photo = ch - 24 < 64 ? ch - 24 : 64;
+	if (photo < 24)
+		photo = 24;
+	int tx = 24 + photo + 18;
+	bool two_lines = ch >= 88;
+	// Fila 0 = la del mensaje más nuevo; abajo, salvo «el más nuevo arriba»
+	int bottom_y = 1080 - margin - ch;
+	int top_y = bottom_y - (rows - 1) * pitch;
+	int shift = top ? margin - top_y : 0;
+	std::string out = "{\n \"name\": \"Chat con foto\",\n \"width\": 1920,\n \"height\": 1080,\n"
+			  " \"show_if\": \"chat.messages_1_active\",\n \"elements\": [";
+	char buf[1600];
+	for (int k = 0; k < count; k++) {
+		int col, row;
+		if (order == "ltr" || order == "rtl") {
+			col = k % cols;
+			row = k / cols;
+			if (order == "rtl")
+				col = cols - 1 - col;
+		} else {
+			row = k % rows;
+			col = k / rows;
+		}
+		int x = margin + col * (cw + gapx);
+		int y = order == "down" ? top_y + row * pitch : bottom_y - row * pitch;
+		y += shift;
+		int n = k + 1;
+		const char *anim = k == 0 ? ",\n   \"anim\": \"slide\"" : "";
+		snprintf(buf, sizeof(buf),
+			 "%s\n  {\"type\": \"rect\", \"x\": %d, \"y\": %d, \"w\": %d, \"h\": %d, \"color\": \"%s\", "
+			 "\"show_if\": \"chat.messages_%d_active\"},\n"
+			 "  {\"type\": \"rect\", \"x\": %d, \"y\": %d, \"w\": 6, \"h\": %d, \"color\": \"%s\", "
+			 "\"show_if\": \"chat.messages_%d_active\"},\n"
+			 "  {\"type\": \"image\", \"x\": %d, \"y\": %d, \"w\": %d, \"h\": %d, "
+			 "\"src\": \"{chat.messages_%d_photo}\", \"round\": true, \"show_if\": \"chat.messages_%d_active\"%s},\n"
+			 "  {\"type\": \"text\", \"x\": %d, \"y\": %d, \"w\": %d, \"h\": 34, "
+			 "\"text\": \"{chat.messages_%d_author}\", \"font\": \"Segoe UI\", \"size\": %d, \"bold\": true, "
+			 "\"color\": \"%s\", \"align\": \"left\", \"wrap\": false%s},\n"
+			 "  {\"type\": \"text\", \"x\": %d, \"y\": %d, \"w\": %d, \"h\": %d, "
+			 "\"text\": \"{chat.messages_%d_text}\", \"font\": \"Segoe UI\", \"size\": %d, \"bold\": false, "
+			 "\"color\": \"%s\", \"align\": \"left\", \"valign\": \"top\", \"wrap\": %s%s}",
+			 k ? "," : "", x, y, cw, ch, c_bg.c_str(), n, x, y, ch, c_bar.c_str(), n, x + 24,
+			 y + (ch - photo) / 2, photo, photo, n, n, anim, x + tx, y + 2, cw - tx - 24, n, two_lines ? 24 : 20,
+			 c_author.c_str(), anim, x + tx, y + 36, cw - tx - 24, ch - 38, n, two_lines ? 26 : 22,
+			 c_text.c_str(), two_lines ? "true" : "false", anim);
+		out += buf;
+	}
+	out += "\n ]\n}\n";
+	return out;
+}
+
+static void show_chat_list(obs_properties_t *props, obs_data_t *settings)
+{
+	bool on = strcmp(obs_data_get_string(settings, "template_applied"), "chat_lista") == 0;
+	for (const char *n : {"chat_count", "chat_cols", "chat_order", "chat_pos", "chat_bg", "chat_bar", "chat_author",
+			      "chat_text"}) {
+		obs_property_t *pr = obs_properties_get(props, n);
+		if (pr)
+			obs_property_set_visible(pr, on);
+	}
+}
+
+static bool chat_list_changed(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	if (strcmp(obs_data_get_string(settings, "template_applied"), "chat_lista") != 0)
+		return false;
+	obs_data_set_string(settings, "layout", build_chat_list(settings).c_str());
+	return true;
 }
 
 // Solo reemplaza el diseño cuando se elige OTRA plantilla: OBS llama a este callback también al abrir
 // Propiedades, y no tiene que pisar lo que se editó a mano.
-static bool template_changed(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+static bool template_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	const char *t = obs_data_get_string(settings, "template");
-	if (!*t || strcmp(t, obs_data_get_string(settings, "template_applied")) == 0)
-		return false;
-	std::string json = read_template(t);
+	if (!*t)
+		obs_data_set_string(settings, "template_applied", "");
+	if (!*t || strcmp(t, obs_data_get_string(settings, "template_applied")) == 0) {
+		show_chat_list(props, settings);
+		return true;
+	}
+	std::string json = strcmp(t, "chat_lista") == 0 ? build_chat_list(settings) : read_template(t);
 	if (json.empty())
 		return false;
 	obs_data_set_string(settings, "layout", json.c_str());
 	obs_data_set_string(settings, "template_applied", t);
+	show_chat_list(props, settings);
 	return true;
 }
 
@@ -2306,6 +2419,29 @@ static obs_properties_t *icu_properties(void *p)
 		obs_property_list_add_string(list, t[1], t[0]);
 	obs_property_set_long_description(list, "Al elegir otra plantilla se reemplaza el diseño de abajo.");
 	obs_property_set_modified_callback(list, template_changed);
+	obs_property_t *cc = obs_properties_add_int_slider(card, "chat_count", "Mensajes", 1, 12, 1);
+	obs_property_set_long_description(cc, "Cuántos mensajes del chat se ven a la vez.");
+	obs_property_set_modified_callback(cc, chat_list_changed);
+	obs_property_t *ccol = obs_properties_add_int_slider(card, "chat_cols", "Columnas", 1, 4, 1);
+	obs_property_set_long_description(ccol, "En cuántas columnas se reparten. Con 3 columnas y 3 mensajes queda una "
+						"sola fila a lo ancho de la pantalla.");
+	obs_property_set_modified_callback(ccol, chat_list_changed);
+	obs_property_t *cord =
+		obs_properties_add_list(card, "chat_order", "Sentido", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(cord, "El más nuevo abajo (los anteriores suben)", "up");
+	obs_property_list_add_string(cord, "El más nuevo arriba (los anteriores bajan)", "down");
+	obs_property_list_add_string(cord, "El más nuevo a la izquierda (corren a la derecha)", "ltr");
+	obs_property_list_add_string(cord, "El más nuevo a la derecha (corren a la izquierda)", "rtl");
+	obs_property_set_modified_callback(cord, chat_list_changed);
+	obs_property_t *cpos =
+		obs_properties_add_list(card, "chat_pos", "Ubicación", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(cpos, "Abajo de la pantalla", "bottom");
+	obs_property_list_add_string(cpos, "Arriba de la pantalla", "top");
+	obs_property_set_modified_callback(cpos, chat_list_changed);
+	const char *colors[][2] = {{"chat_bg", "Fondo"}, {"chat_bar", "Barra"}, {"chat_author", "Autor"},
+				   {"chat_text", "Texto"}};
+	for (auto &c : colors)
+		obs_property_set_modified_callback(obs_properties_add_color_alpha(card, c[0], c[1]), chat_list_changed);
 	obs_property_t *gt = obs_properties_add_path(card, "gt_file", "Importar título GT", OBS_PATH_FILE,
 						     "Títulos GT (*.gtzip)", nullptr);
 	obs_property_set_long_description(
