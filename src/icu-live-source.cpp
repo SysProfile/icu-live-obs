@@ -26,6 +26,7 @@
 #include <wincrypt.h>
 #include <dpapi.h>
 #include <shlwapi.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <chrono>
@@ -41,6 +42,9 @@
 #include <vector>
 
 OBS_DECLARE_MODULE()
+
+// Versión del plugin: igual que AppVersion de installer/icu-live-obs.iss y que la etiqueta del release (v1.4.0)
+#define ICU_PLUGIN_VERSION "1.4.0"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -2443,6 +2447,151 @@ static bool field_changed(obs_properties_t *, obs_property_t *, obs_data_t *sett
 	return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Aviso de versión nueva (20/12/2026): al cargar, un hilo pregunta a GitHub cuál es el último release (como mucho una
+// vez por día; la respuesta queda en update.json). Si es más nuevo que ICU_PLUGIN_VERSION, avisa con un cartel una
+// sola vez por versión y, hasta actualizar, con un aviso y un botón «Descargar» arriba de las propiedades.
+static const char *UPDATE_API = "https://api.github.com/repos/SysProfile/icu-live-obs/releases/latest";
+static const char *UPDATE_PAGE = "https://github.com/SysProfile/icu-live-obs/releases/latest";
+static const wchar_t *UPDATE_BOX_TITLE = L"ICU.Live para OBS: versión nueva";
+static std::mutex update_lock;
+static std::string update_version; // última versión publicada, si es más nueva que la instalada
+static std::string update_url;
+static std::thread update_thread;
+static std::atomic<bool> update_stop{false};
+static std::atomic<HINTERNET> update_cancel{nullptr};
+
+// «v1.10.2» -> {1, 10, 2}
+static std::vector<int> version_parts(const std::string &v)
+{
+	std::vector<int> out;
+	int cur = -1;
+	for (char c : v) {
+		if (c >= '0' && c <= '9')
+			cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
+		else if (c == '.' && cur >= 0) {
+			out.push_back(cur);
+			cur = -1;
+		}
+	}
+	if (cur >= 0)
+		out.push_back(cur);
+	while (out.size() < 3)
+		out.push_back(0);
+	return out;
+}
+
+static bool version_newer(const std::string &a, const std::string &b)
+{
+	return version_parts(a) > version_parts(b);
+}
+
+static std::string update_file()
+{
+	char *p = obs_module_config_path("update.json");
+	std::string out = p ? p : "";
+	bfree(p);
+	return out;
+}
+
+static void update_wait(int seconds)
+{
+	for (int i = 0; i < seconds * 10 && !update_stop; i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
+static void update_check()
+{
+	std::string file = update_file();
+	obs_data_t *st = file.empty() ? nullptr : obs_data_create_from_json_file(file.c_str());
+	if (!st)
+		st = obs_data_create();
+	std::string latest = obs_data_get_string(st, "latest");
+	std::string url = obs_data_get_string(st, "url");
+	long long checked = obs_data_get_int(st, "checked_at");
+	long long now = (long long)time(nullptr);
+	if (latest.empty() || now - checked > 24 * 3600 || now < checked) {
+		update_wait(10); // que OBS termine de abrir antes de salir a internet
+		if (update_stop) {
+			obs_data_release(st);
+			return;
+		}
+		int status = 0, retry = 0;
+		std::string body = http_get(UPDATE_API, "", status, retry, &update_cancel);
+		obs_data_t *rel = status == 200 ? obs_data_create_from_json(body.c_str()) : nullptr;
+		if (rel) {
+			std::string tag = obs_data_get_string(rel, "tag_name");
+			if (!tag.empty() && !obs_data_get_bool(rel, "draft") && !obs_data_get_bool(rel, "prerelease")) {
+				latest = tag[0] == 'v' || tag[0] == 'V' ? tag.substr(1) : tag;
+				url = obs_data_get_string(rel, "html_url");
+				obs_data_set_string(st, "latest", latest.c_str());
+				obs_data_set_string(st, "url", url.c_str());
+				obs_data_set_int(st, "checked_at", now);
+			}
+			obs_data_release(rel);
+		} else {
+			blog(LOG_INFO, "[ICU.Live] no se pudo consultar la última versión (HTTP %d)", status);
+		}
+	}
+	if (url.rfind("https://github.com/SysProfile/icu-live-obs/", 0) != 0)
+		url = UPDATE_PAGE;
+	if (!latest.empty() && version_newer(latest, ICU_PLUGIN_VERSION)) {
+		{
+			std::lock_guard<std::mutex> g(update_lock);
+			update_version = latest;
+			update_url = url;
+		}
+		blog(LOG_INFO, "[ICU.Live] hay una versión nueva: %s (instalada %s)", latest.c_str(), ICU_PLUGIN_VERSION);
+		// El cartel sale una sola vez por versión
+		if (latest != obs_data_get_string(st, "notified")) {
+			update_wait(5);
+			if (!update_stop) {
+				obs_data_set_string(st, "notified", latest.c_str());
+				if (!file.empty())
+					obs_data_save_json_safe(st, file.c_str(), "tmp", "bak");
+				std::wstring msg = to_wide("Hay una versión nueva del plugin ICU.Live: " + latest + " (tenés la " +
+							   ICU_PLUGIN_VERSION + ").\n\n¿Abrir la página para descargarla?\n\n"
+							   "Para instalarla, cerrá OBS y abrí el instalador. El aviso sigue en "
+							   "las propiedades de las fuentes ICU.Live hasta que actualices.");
+				int r = MessageBoxW(nullptr, msg.c_str(), UPDATE_BOX_TITLE,
+						    MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+				if (r == IDYES && !update_stop)
+					ShellExecuteW(nullptr, L"open", to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+			}
+		}
+	}
+	if (!file.empty())
+		obs_data_save_json_safe(st, file.c_str(), "tmp", "bak");
+	obs_data_release(st);
+}
+
+static bool update_download_clicked(obs_properties_t *, obs_property_t *, void *)
+{
+	std::string url;
+	{
+		std::lock_guard<std::mutex> g(update_lock);
+		url = update_url.empty() ? UPDATE_PAGE : update_url;
+	}
+	ShellExecuteW(nullptr, L"open", to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	return false;
+}
+
+// Arriba de las propiedades: el aviso y el botón, mientras haya una versión más nueva
+static void update_properties(obs_properties_t *props)
+{
+	std::string v;
+	{
+		std::lock_guard<std::mutex> g(update_lock);
+		v = update_version;
+	}
+	if (v.empty())
+		return;
+	std::string text = "Hay una versión nueva del plugin: " + v + " (tenés la " ICU_PLUGIN_VERSION ").";
+	obs_property_t *info = obs_properties_add_text(props, "update_info", text.c_str(), OBS_TEXT_INFO);
+	obs_property_text_set_info_type(info, OBS_TEXT_INFO_WARNING);
+	obs_properties_add_button(props, "update_download", "Descargar la versión nueva", update_download_clicked);
+}
+
 static obs_properties_t *icu_properties(void *p)
 {
 	// Etiquetas cortas y grupos: la ventana de OBS arma dos columnas y la de las etiquetas toma el ancho de la más
@@ -2450,6 +2599,7 @@ static obs_properties_t *icu_properties(void *p)
 	obs_properties_t *props = obs_properties_create();
 	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
 	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
+	update_properties(props);
 	std::string key_info;
 	if (p) {
 		obs_data_t *cur = obs_source_get_settings(((IcuSource *)p)->source);
@@ -2875,12 +3025,22 @@ MODULE_EXPORT bool obs_module_load(void)
 		blog(LOG_WARNING, "[ICU.Live] no se pudo crear el efecto de fundido: %s", err ? err : "");
 	bfree(err);
 	obs_leave_graphics();
-	blog(LOG_INFO, "[ICU.Live] plugin cargado");
+	blog(LOG_INFO, "[ICU.Live] plugin cargado (versión %s)", ICU_PLUGIN_VERSION);
+	update_stop = false;
+	update_thread = std::thread(update_check);
 	return true;
 }
 
 MODULE_EXPORT void obs_module_unload(void)
 {
+	// El aviso de versión: se corta la consulta y, si el cartel quedó abierto, se cierra antes de esperar al hilo
+	update_stop = true;
+	if (HINTERNET h = update_cancel.exchange(nullptr))
+		WinHttpCloseHandle(h);
+	if (HWND box = FindWindowW(L"#32770", UPDATE_BOX_TITLE))
+		PostMessageW(box, WM_COMMAND, IDNO, 0);
+	if (update_thread.joinable())
+		update_thread.join();
 	// Las conexiones en tiempo real se cortan y se esperan (no pueden quedar hilos andando sin el plugin)
 	std::vector<std::shared_ptr<WsConn>> conns;
 	{

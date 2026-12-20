@@ -24,6 +24,10 @@ Las imágenes de este README son ejemplos con datos ficticios.
    está firmado: tocá **Más información** y después **Ejecutar de todas formas**.
 3. Abrí OBS: en **Fuentes**, «+», aparece **ICU.Live**.
 
+Desde la 1.4.0 el plugin avisa solo cuando hay una versión nueva: al abrir OBS consulta en GitHub el último release
+(como mucho una vez por día) y, si es más nuevo, muestra un cartel una vez por versión y un aviso con el botón
+«Descargar la versión nueva» arriba de las propiedades de cada fuente ICU.Live, hasta que actualices.
+
 Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarlo: Configuración > Aplicaciones >
 «ICU.Live para OBS» > Desinstalar. También está el `.zip` para instalarlo a mano: se descomprime en
 `C:\ProgramData\obs-studio\plugins` (queda la carpeta `icu-live`).
@@ -275,7 +279,7 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 El instalador se arma con Inno Setup 6 después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.3.0 installer\icu-live-obs.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.4.0 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
