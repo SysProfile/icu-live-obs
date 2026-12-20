@@ -222,7 +222,7 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 El instalador se arma con Inno Setup 6 después de compilar:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.0 installer\icu-live-obs.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.3.0 installer\icu-live-obs.iss
 ```
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
