@@ -1880,6 +1880,70 @@ static std::string view_uuid(const std::string &raw)
 	return "";
 }
 
+// Color de OBS (0xAABBGGRR) a 0xAARRGGBB
+static uint32_t obs_to_argb(long long v)
+{
+	uint32_t c = (uint32_t)v;
+	return (c & 0xFF00FF00) | ((c & 0xFF) << 16) | ((c >> 16) & 0xFF);
+}
+
+// «Estilo» de la tarjeta: vale para todas las plantillas. Cambia la letra, el tamaño, la sombra, la animación y los
+// colores de la paleta de ICU.Live (cada color de la plantilla pasa al que se eligió para ese papel).
+static void apply_card_style(obs_data_t *settings, std::vector<Element> &els)
+{
+	std::string face;
+	bool force_bold = false;
+	obs_data_t *font = obs_data_get_obj(settings, "style_font");
+	if (font) {
+		face = obs_data_get_string(font, "face");
+		force_bold = (obs_data_get_int(font, "flags") & OBS_FONT_BOLD) != 0;
+		obs_data_release(font);
+	}
+	int scale = (int)clampf((double)obs_data_get_int(settings, "style_size"), 50, 200);
+	bool shadow = obs_data_get_bool(settings, "style_shadow");
+	std::string anim = obs_data_get_string(settings, "style_anim");
+	uint32_t bg = obs_to_argb(obs_data_get_int(settings, "style_bg"));
+	uint32_t accent = obs_to_argb(obs_data_get_int(settings, "style_accent"));
+	uint32_t title = obs_to_argb(obs_data_get_int(settings, "style_title"));
+	uint32_t text = obs_to_argb(obs_data_get_int(settings, "style_text"));
+	uint32_t text2 = obs_to_argb(obs_data_get_int(settings, "style_text2"));
+	uint32_t rail = obs_to_argb(obs_data_get_int(settings, "style_rail"));
+	char sig[200];
+	snprintf(sig, sizeof(sig), "|st:%s:%d:%d:%d:%s:%08X:%08X:%08X:%08X:%08X:%08X", face.c_str(), force_bold, scale,
+		 shadow, anim.c_str(), bg, accent, title, text, text2, rail);
+	for (auto &e : els) {
+		e.sig += sig;
+		if (e.is_text) {
+			if (!face.empty())
+				e.font = face;
+			if (force_bold)
+				e.bold = true;
+			if (scale != 100)
+				e.size = (int)clampf(e.size * scale / 100.0, 4, 1000);
+			if (shadow)
+				e.shadow = true;
+			if (e.argb == 0xFFFFFFFF)
+				e.argb = text;
+			else if (e.argb == 0xFF3FF29A)
+				e.argb = title;
+			else if (text2 != 0xB3FFFFFF && (e.argb == 0xB3FFFFFF || e.argb == 0xCCFFFFFF || e.argb == 0xFFB8C7BF || e.argb == 0xFFC9D1D9 ||
+				 e.argb == 0x80FFFFFF))
+				e.argb = text2;
+		} else if (!e.is_image) {
+			if (e.argb == 0xE60A1410)
+				e.argb = bg;
+			else if (e.argb == 0xFF3FF29A)
+				e.argb = accent;
+			else if (e.argb == 0x33FFFFFF)
+				e.argb = rail;
+		}
+		if (anim == "none")
+			e.anim.clear();
+		else if (!anim.empty() && !e.anim.empty())
+			e.anim = anim;
+	}
+}
+
 void IcuSource::apply(obs_data_t *settings)
 {
 	std::string mode = obs_data_get_string(settings, "mode");
@@ -1904,6 +1968,8 @@ void IcuSource::apply(obs_data_t *settings)
 		obs_data_array_t *arr = obs_data_get_array(root, "elements");
 		parse_elements(arr, 0, 0, "", next, eps, 0);
 		obs_data_array_release(arr);
+		if (mode != "single" && !is_view)
+			apply_card_style(settings, next);
 		obs_data_release(root);
 	}
 	{
@@ -2194,26 +2260,26 @@ static void icu_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "chat_order", "up");
 	obs_data_set_default_string(settings, "chat_pos", "bottom");
 	// Colores de OBS: 0xAABBGGRR
-	obs_data_set_default_int(settings, "chat_bg", 0xE610140A);
-	obs_data_set_default_int(settings, "chat_bar", 0xFF9AF23F);
-	obs_data_set_default_int(settings, "chat_author", 0xFF9AF23F);
-	obs_data_set_default_int(settings, "chat_text", 0xFFFFFFFF);
+	obs_data_set_default_int(settings, "style_bg", 0xE610140A);
+	obs_data_set_default_int(settings, "style_accent", 0xFF9AF23F);
+	obs_data_set_default_int(settings, "style_title", 0xFF9AF23F);
+	obs_data_set_default_int(settings, "style_text", 0xFFFFFFFF);
+	obs_data_set_default_int(settings, "style_text2", 0xB3FFFFFF);
+	obs_data_set_default_int(settings, "style_rail", 0x33FFFFFF);
+	obs_data_set_default_int(settings, "style_size", 100);
+	obs_data_t *sfont = obs_data_create();
+	obs_data_set_string(sfont, "face", "Segoe UI");
+	obs_data_set_int(sfont, "size", 32);
+	obs_data_set_default_obj(settings, "style_font", sfont);
+	obs_data_release(sfont);
 }
 
 // Plantilla «Chat con foto»: el diseño se arma con la cantidad de mensajes, las columnas, el sentido y la ubicación
 // elegidos. Cada mensaje es una caja con foto, autor y texto (hasta dos renglones; no se achica a un renglón).
-static std::string obs_color_hex(obs_data_t *settings, const char *name)
-{
-	uint32_t v = (uint32_t)obs_data_get_int(settings, name);
-	char b[16];
-	snprintf(b, sizeof(b), "#%02X%02X%02X%02X", (v >> 24) & 0xFF, v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF);
-	return b;
-}
-
 static std::string build_chat_list(obs_data_t *settings)
 {
-	std::string c_bg = obs_color_hex(settings, "chat_bg"), c_bar = obs_color_hex(settings, "chat_bar"),
-		    c_author = obs_color_hex(settings, "chat_author"), c_text = obs_color_hex(settings, "chat_text");
+	// Paleta base: los colores se cambian en «Estilo», igual que en las demás plantillas
+	std::string c_bg = "#E60A1410", c_bar = "#FF3FF29A", c_author = "#FF3FF29A", c_text = "#FFFFFFFF";
 	int count = (int)clampf((double)obs_data_get_int(settings, "chat_count"), 1, 12);
 	int cols = (int)clampf((double)obs_data_get_int(settings, "chat_cols"), 1, 4);
 	if (cols > count)
@@ -2283,8 +2349,7 @@ static std::string build_chat_list(obs_data_t *settings)
 static void show_chat_list(obs_properties_t *props, obs_data_t *settings)
 {
 	bool on = strcmp(obs_data_get_string(settings, "template_applied"), "chat_lista") == 0;
-	for (const char *n : {"chat_count", "chat_cols", "chat_order", "chat_pos", "chat_bg", "chat_bar", "chat_author",
-			      "chat_text"}) {
+	for (const char *n : {"chat_count", "chat_cols", "chat_order", "chat_pos"}) {
 		obs_property_t *pr = obs_properties_get(props, n);
 		if (pr)
 			obs_property_set_visible(pr, on);
@@ -2438,10 +2503,37 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_list_add_string(cpos, "Abajo de la pantalla", "bottom");
 	obs_property_list_add_string(cpos, "Arriba de la pantalla", "top");
 	obs_property_set_modified_callback(cpos, chat_list_changed);
-	const char *colors[][2] = {{"chat_bg", "Fondo"}, {"chat_bar", "Barra"}, {"chat_author", "Autor"},
-				   {"chat_text", "Texto"}};
+
+	// Estilo: para todas las plantillas (también las personalizadas y los GT importados)
+	obs_property_t *sf = obs_properties_add_font(card, "style_font", "Letra");
+	obs_property_set_long_description(sf, "Tipo de letra de todos los textos de la placa. Si se elige negrita, todos "
+					      "los textos van en negrita; el tamaño se ajusta abajo, en «Tamaño».");
+	obs_property_t *ss = obs_properties_add_int_slider(card, "style_size", "Tamaño", 50, 200, 5);
+	obs_property_int_set_suffix(ss, " %");
+	obs_property_set_long_description(ss, "Agranda o achica todos los textos. Si un texto no entra en su caja, se "
+					      "achica solo hasta entrar.");
+	obs_properties_add_bool(card, "style_shadow", "Sombra en los textos");
+	obs_property_t *sa =
+		obs_properties_add_list(card, "style_anim", "Animación", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(sa, "La de la plantilla", "");
+	obs_property_list_add_string(sa, "Sin animación", "none");
+	obs_property_list_add_string(sa, "Aparece de a poco", "fade");
+	obs_property_list_add_string(sa, "Sube", "slide");
+	obs_property_list_add_string(sa, "Baja", "drop");
+	obs_property_list_add_string(sa, "Entra por la izquierda", "left");
+	obs_property_list_add_string(sa, "Entra por la derecha", "right");
+	obs_property_list_add_string(sa, "Crece", "pop");
+	obs_property_list_add_string(sa, "Rebota", "bounce");
+	obs_property_set_long_description(sa, "Cómo entra lo que cambia (por ejemplo, el mensaje nuevo del chat).");
+	const char *colors[][3] = {
+		{"style_bg", "Fondo", "Fondo de las cajas de la placa."},
+		{"style_accent", "Acento", "Barras, rayas y detalles de color."},
+		{"style_title", "Títulos", "Títulos, autores del chat y números destacados."},
+		{"style_text", "Texto", "Texto principal (mensajes, valores)."},
+		{"style_text2", "Texto secundario", "Aclaraciones y textos más tenues."},
+		{"style_rail", "Fondo de barras", "La parte vacía de las barras de progreso y de las encuestas."}};
 	for (auto &c : colors)
-		obs_property_set_modified_callback(obs_properties_add_color_alpha(card, c[0], c[1]), chat_list_changed);
+		obs_property_set_long_description(obs_properties_add_color_alpha(card, c[0], c[1]), c[2]);
 	obs_property_t *gt = obs_properties_add_path(card, "gt_file", "Importar título GT", OBS_PATH_FILE,
 						     "Títulos GT (*.gtzip)", nullptr);
 	obs_property_set_long_description(
