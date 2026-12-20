@@ -2376,7 +2376,7 @@ static obs_properties_t *icu_properties(void *p)
 
 	// Conexión
 	obs_properties_t *conn = obs_properties_create();
-	obs_property_int_set_suffix(obs_properties_add_int(conn, "interval", "Actualizar cada", 1, 60, 1), " s");
+	obs_property_int_set_suffix(obs_properties_add_int(conn, "interval", "Si se corta el tiempo real, consultar cada", 1, 60, 1), " s");
 	obs_property_t *fd = obs_properties_add_int(conn, "fade_ms", "Fundido", 0, 5000, 50);
 	obs_property_int_set_suffix(fd, " ms");
 	obs_property_set_long_description(
