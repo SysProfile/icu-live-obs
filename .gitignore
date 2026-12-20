@@ -13,3 +13,4 @@ keys.json
 desktop.ini
 Thumbs.db
 .claude/
+!vmix/*.gtzip
