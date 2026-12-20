@@ -123,6 +123,59 @@ abajo dice qué se importó y qué quedó afuera.
 Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la letra se achica hasta que entre
 (nunca se corta). Los emojis salen en color; las banderas no, porque Windows no las trae.
 
+## Títulos GT para vMix
+
+Los mismos diseños de las plantillas, como títulos GT de vMix (probados en vMix 24). Cada campo del título se llama
+igual que la columna de `https://cdn.icu.live/v1/<parte>?key=<clave>&format=vmix` que muestra, así que al conectarlo a
+un Data Source JSON vMix los une solo. La forma más rápida: en el portal de ICU.Live (https://cdn.icu.live), con tu
+consulta elegida, **Bajar los títulos para vMix** trae los 18 con un preset ya conectado y tu clave puesta. También
+están todos juntos en `ICU.Live-vMix-titulos-GT.zip`, en la última versión (Releases).
+
+- Las barras son texto: la columna `<campo>_bar` trae un bloque █ por cada 1 %. Si una columna se usa dos veces (las
+  barras altas), la copia del campo termina en `_2`, `_3`… y va a la misma columna.
+- vMix no puede ocultar una parte del título según un dato: un campo vacío no muestra nada (por ejemplo, la cuarta
+  opción de una encuesta de tres).
+- Las imágenes son capturas de vMix con datos de ejemplo.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Canal.png" alt="ICU.Live Canal"><br><b>ICU.Live Canal</b>. Estado, programa, espectadores, puesto y me gusta.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Canal.gtzip">ICU_Live_Canal.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Chat.png" alt="ICU.Live Chat"><br><b>ICU.Live Chat</b>. El último mensaje del chat.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Chat.gtzip">ICU_Live_Chat.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Chat_Lista.png" alt="Chat (últimos 4 mensajes)"><br><b>Chat (últimos 4 mensajes)</b>. Los últimos 4 mensajes con la foto de cada autor; el más nuevo abajo.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Chat_Lista.gtzip">ICU_Live_Chat_Lista.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Chat_Columnas.png" alt="Chat en 3 columnas"><br><b>Chat en 3 columnas</b>. Los últimos 5 mensajes en filas, con foto, autor y texto.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Chat_Columnas.gtzip">ICU_Live_Chat_Columnas.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Destacado.png" alt="ICU.Live Destacado"><br><b>ICU.Live Destacado</b>. El mensaje destacado desde las Herramientas del vivo, con autor y monto.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Destacado.gtzip">ICU_Live_Destacado.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Destacado_Foto.png" alt="Destacado con foto"><br><b>Destacado con foto</b>. El mensaje destacado con la foto del autor.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Destacado_Foto.gtzip">ICU_Live_Destacado_Foto.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_SuperChat.png" alt="Alerta de Super Chat"><br><b>Alerta de Super Chat</b>. El último Super Chat: autor, monto, moneda y mensaje.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_SuperChat.gtzip">ICU_Live_SuperChat.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Encuesta.png" alt="ICU.Live Encuesta"><br><b>ICU.Live Encuesta</b>. La encuesta en curso: el porcentaje de cada opción y los votos.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Encuesta.gtzip">ICU_Live_Encuesta.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Encuesta_Barras.png" alt="Encuesta con barras"><br><b>Encuesta con barras</b>. La encuesta en curso con una barra por opción.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Encuesta_Barras.gtzip">ICU_Live_Encuesta_Barras.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Encuesta_Resultado.png" alt="Resultado de la encuesta"><br><b>Resultado de la encuesta</b>. El resultado de la última encuesta, con barras y la opción ganadora.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Encuesta_Resultado.gtzip">ICU_Live_Encuesta_Resultado.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Meta.png" alt="ICU.Live Meta"><br><b>ICU.Live Meta</b>. La meta del vivo: cuánto va, el objetivo y el porcentaje.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Meta.gtzip">ICU_Live_Meta.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Meta_Barra.png" alt="Meta con barra"><br><b>Meta con barra</b>. La meta del vivo con una barra de avance.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Meta_Barra.gtzip">ICU_Live_Meta_Barra.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Likes_Ronda.png" alt="Ronda de likes"><br><b>Ronda de likes</b>. Ronda de likes: la pregunta y los likes sumados.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Likes_Ronda.gtzip">ICU_Live_Likes_Ronda.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Medidor_Chat.png" alt="Medidor del chat"><br><b>Medidor del chat</b>. Mensajes por minuto, con barra y el promedio de los últimos 10 minutos.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Medidor_Chat.gtzip">ICU_Live_Medidor_Chat.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Animo.png" alt="Ánimo del chat"><br><b>Ánimo del chat</b>. Ánimo del chat: positivo, negativo, neutro e indefinido.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Animo.gtzip">ICU_Live_Animo.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Segmento.png" alt="Zócalo del segmento"><br><b>Zócalo del segmento</b>. Zócalo del segmento al aire y desde qué hora.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Segmento.gtzip">ICU_Live_Segmento.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Sorteo.png" alt="Sorteo (ganador)"><br><b>Sorteo (ganador)</b>. Sorteo: término, participantes y ganadores.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Sorteo.gtzip">ICU_Live_Sorteo.gtzip</a></td>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Ranking.png" alt="Ranking en vivo"><br><b>Ranking en vivo</b>. Ranking en vivo: los 5 canales con más espectadores y tu puesto.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Ranking.gtzip">ICU_Live_Ranking.gtzip</a></td>
+</tr>
+</table>
+
 ## Diseño
 
 ```json
