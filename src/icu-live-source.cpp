@@ -47,7 +47,7 @@
 OBS_DECLARE_MODULE()
 
 // Versión del plugin: igual que la de la app ICU.Live para OBS (app/IcuLiveObs.csproj), que lo trae adentro
-#define ICU_PLUGIN_VERSION "1.5.3"
+#define ICU_PLUGIN_VERSION "1.6.0"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -863,6 +863,9 @@ struct Element {
 	uint64_t anim_start = 0;
 	int size = 32;
 	bool bold = false, wrap = false;
+	// Listado del chat: «text» lleva todos los mensajes (campos separados por \x1f y mensajes por \x1e)
+	bool is_chat = false, photos = true, newest_top = false;
+	uint32_t author_argb = 0xFF3FF29A;
 	bool shadow = false; // sombra negra detrás del texto (como el text-shadow de las vistas de la web)
 	// Solo textos: lo que se ve, los píxeles dibujados (BGRA) y su textura
 	std::string shown;
@@ -967,6 +970,7 @@ static const char *SINGLE_FIELDS[][2] = {
 	{"{channel.rank_position}", "Canal: puesto"},
 	{"{channel.program}", "Canal: programa"},
 	{"{channel.status_text}", "Canal: estado (En vivo…)"},
+	{"chat_list", "Chat: Listado"}, // no es un texto: cambia el elemento (ver chat_list_layout)
 	{"{chat.messages_1_author}", "Chat: autor del último mensaje"},
 	{"{chat.messages_1_text}", "Chat: último mensaje"},
 	{"{polls.poll_question}", "Encuesta: pregunta"},
@@ -999,9 +1003,74 @@ static std::string hex_argb(uint32_t abgr)
 	return buf;
 }
 
+static bool is_chat_list(obs_data_t *settings)
+{
+	return strcmp(obs_data_get_string(settings, "mode"), "single") == 0 &&
+	       strcmp(obs_data_get_string(settings, "single_field"), "chat_list") == 0;
+}
+
+// Elemento suelto «Chat: Listado» (Sergio, 21/12/2026): los últimos mensajes que entren en el ancho y el alto elegidos,
+// con fondo transparente o de un color con su opacidad
+static std::string chat_list_layout(obs_data_t *settings)
+{
+	int w = (int)obs_data_get_int(settings, "single_w"), h = (int)obs_data_get_int(settings, "single_h");
+	w = w < 1 ? 1 : (w > 7680 ? 7680 : w);
+	h = h < 1 ? 1 : (h > 4320 ? 4320 : h);
+	int pad = (int)obs_data_get_int(settings, "single_pad");
+	if (pad * 2 >= w || pad * 2 >= h)
+		pad = 0;
+	obs_data_t *font = obs_data_get_obj(settings, "single_font");
+	std::string face = font ? obs_data_get_string(font, "face") : "";
+	int size = font ? (int)obs_data_get_int(font, "size") : 0;
+	bool bold = font && (obs_data_get_int(font, "flags") & 1);
+	obs_data_release(font);
+	int opacity = (int)obs_data_get_int(settings, "chat_bg_opacity");
+	opacity = opacity < 0 ? 0 : (opacity > 100 ? 100 : opacity);
+
+	obs_data_t *root = obs_data_create();
+	obs_data_set_int(root, "width", w);
+	obs_data_set_int(root, "height", h);
+	obs_data_array_t *arr = obs_data_array_create();
+	if (opacity > 0) {
+		uint32_t c = (uint32_t)obs_data_get_int(settings, "chat_bg_color") & 0x00FFFFFF;
+		obs_data_t *bg = obs_data_create();
+		obs_data_set_string(bg, "type", "rect");
+		obs_data_set_int(bg, "w", w);
+		obs_data_set_int(bg, "h", h);
+		obs_data_set_string(bg, "color", hex_argb(c | ((uint32_t)(opacity * 255 / 100) << 24)).c_str());
+		obs_data_array_push_back(arr, bg);
+		obs_data_release(bg);
+	}
+	obs_data_t *l = obs_data_create();
+	obs_data_set_string(l, "type", "chat");
+	obs_data_set_int(l, "x", pad);
+	// El margen va a los costados y del lado del mensaje nuevo; del otro, la lista llega hasta el borde
+	bool newest_top = strcmp(obs_data_get_string(settings, "chat_newest"), "top") == 0;
+	obs_data_set_int(l, "y", newest_top ? pad : 0);
+	obs_data_set_int(l, "w", w - pad * 2);
+	obs_data_set_int(l, "h", h - pad);
+	obs_data_set_string(l, "font", face.empty() ? "Segoe UI" : face.c_str());
+	obs_data_set_int(l, "size", size > 0 ? size : 28);
+	obs_data_set_bool(l, "bold", bold);
+	obs_data_set_string(l, "color", hex_argb((uint32_t)obs_data_get_int(settings, "single_color")).c_str());
+	obs_data_set_string(l, "author_color", hex_argb((uint32_t)obs_data_get_int(settings, "chat_author_color")).c_str());
+	obs_data_set_bool(l, "photos", obs_data_get_bool(settings, "chat_photos"));
+	obs_data_set_string(l, "newest", obs_data_get_string(settings, "chat_newest"));
+	obs_data_set_bool(l, "shadow", opacity == 0); // sin fondo, la sombra lo hace legible sobre el video
+	obs_data_array_push_back(arr, l);
+	obs_data_release(l);
+	obs_data_set_array(root, "elements", arr);
+	obs_data_array_release(arr);
+	std::string json = obs_data_get_json(root);
+	obs_data_release(root);
+	return json;
+}
+
 // Arma el diseño de un elemento suelto: un texto (y un fondo si tiene color) del tamaño elegido
 static std::string single_layout(obs_data_t *settings)
 {
+	if (is_chat_list(settings))
+		return chat_list_layout(settings);
 	int w = (int)obs_data_get_int(settings, "single_w"), h = (int)obs_data_get_int(settings, "single_h");
 	w = w < 1 ? 1 : (w > 7680 ? 7680 : w);
 	h = h < 1 ? 1 : (h > 4320 ? 4320 : h);
@@ -1279,6 +1348,129 @@ struct TextRenderer {
 		return true;
 	}
 
+	struct ChatRow {
+		std::wstring author, text, amount;
+		std::vector<BYTE> photo;
+	};
+
+	// Listado del chat: desde el mensaje más nuevo hasta llenar el alto; cada uno ocupa los renglones
+	// que necesite en el ancho disponible
+	bool draw_chat(const Element &e, const std::vector<ChatRow> &rows, std::vector<uint8_t> &out,
+		       const std::vector<EmojiImg> &emojis)
+	{
+		UINT w = (UINT)e.w, h = (UINT)e.h;
+		if (!ok || !w || !h)
+			return false;
+		Microsoft::WRL::ComPtr<IWICBitmap> bmp;
+		if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bmp.GetAddressOf())))
+			return false;
+		Microsoft::WRL::ComPtr<ID2D1RenderTarget> rt;
+		if (FAILED(d2d->CreateWicBitmapRenderTarget(
+			    bmp.Get(),
+			    D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+							 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+									   D2D1_ALPHA_MODE_PREMULTIPLIED),
+							 96.0f, 96.0f),
+			    rt.GetAddressOf())))
+			return false;
+		float size = (float)e.size, gap = size * 0.45f, side = e.photos ? size * 1.5f : 0;
+		float left = e.photos ? side + size * 0.45f : 0;
+		if (left > w * 0.5f) // caja muy angosta: sin fotos
+			left = side = 0;
+		Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
+		if (FAILED(dwrite->CreateTextFormat(to_wide(e.font).c_str(), nullptr,
+						    e.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+						    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"es-ar",
+						    fmt.GetAddressOf())))
+			return false;
+		// Una palabra más larga que el renglón (un enlace) también se parte: nada queda afuera de la caja
+		fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+		auto brush = [&](uint32_t argb) {
+			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> b;
+			rt->CreateSolidColorBrush(D2D1::ColorF(((argb >> 16) & 0xFF) / 255.0f, ((argb >> 8) & 0xFF) / 255.0f,
+							       (argb & 0xFF) / 255.0f, ((argb >> 24) & 0xFF) / 255.0f),
+						  b.GetAddressOf());
+			return b;
+		};
+		auto text_b = brush(e.argb), author_b = brush(e.author_argb), shadow_b = brush(0xBF000000);
+		std::vector<std::pair<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap>>> pics;
+		for (auto &em : emojis)
+			if (auto b = emoji_bitmap(rt.Get(), em.bytes))
+				pics.push_back({em.code, b});
+		rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+		rt->BeginDraw();
+		rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+		float used = 0;
+		bool first = true;
+		for (auto &row : rows) {
+			std::wstring head = row.author + (row.amount.empty() ? L"" : L" · " + row.amount);
+			std::wstring all = head + (row.text.empty() ? L"" : L"  " + row.text);
+			auto make = [&](bool plain) {
+				Microsoft::WRL::ComPtr<IDWriteTextLayout> l;
+				if (FAILED(dwrite->CreateTextLayout(all.c_str(), (UINT32)all.size(), fmt.Get(), (float)w - left,
+								    100000.0f, l.GetAddressOf())))
+					return l;
+				l->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, {0, (UINT32)head.size()});
+				if (!plain)
+					l->SetDrawingEffect(author_b.Get(), {0, (UINT32)head.size()});
+				for (auto &pic : pics)
+					for (size_t at = all.find(pic.first, head.size()); at != std::wstring::npos;
+					     at = all.find(pic.first, at + pic.first.size())) {
+						IDWriteInlineObject *io = new EmojiInline(rt.Get(), pic.second.Get(), size * 1.15f);
+						l->SetInlineObject(io, {(UINT32)at, (UINT32)pic.first.size()});
+						io->Release();
+					}
+				return l;
+			};
+			auto lay = make(false);
+			DWRITE_TEXT_METRICS m;
+			if (!lay || FAILED(lay->GetMetrics(&m)))
+				continue;
+			float rh = m.height > side ? m.height : side;
+			// Se llena hasta el borde: el mensaje más viejo queda cortado ahí, sin dejar un hueco (Sergio, 21/12/2026)
+			if (!first && used + gap >= h)
+				break;
+			float y0 = used + (first ? 0 : gap);
+			float y = e.newest_top ? y0 : (float)h - y0 - rh;
+			if (first && rh > h)
+				y = 0;
+			used = y0 + rh;
+			first = false;
+			float ty = y + (rh > m.height ? (rh - m.height) / 2 : 0);
+			if (side > 0) {
+				D2D1_ELLIPSE el = D2D1::Ellipse(D2D1::Point2F(side / 2, y + side / 2), side / 2, side / 2);
+				auto ph = emoji_bitmap(rt.Get(), row.photo);
+				Microsoft::WRL::ComPtr<ID2D1BitmapBrush> pb;
+				if (ph && SUCCEEDED(rt->CreateBitmapBrush(ph.Get(), pb.GetAddressOf()))) {
+					D2D1_SIZE_F ps = ph->GetSize();
+					float k = side / (ps.width < ps.height ? ps.width : ps.height);
+					pb->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+					pb->SetTransform(D2D1::Matrix3x2F::Scale(k, k) *
+							 D2D1::Matrix3x2F::Translation((side - ps.width * k) / 2,
+										       y + (side - ps.height * k) / 2));
+					rt->FillEllipse(el, pb.Get());
+				} else if (!row.author.empty()) {
+					// Sin foto: un círculo con el color del autor
+					author_b->SetOpacity(0.35f);
+					rt->FillEllipse(el, author_b.Get());
+					author_b->SetOpacity(1.0f);
+				}
+			}
+			if (e.shadow && pics.empty()) {
+				float off = size / 20.0f < 1.0f ? 1.0f : size / 20.0f;
+				if (auto sh = make(true))
+					rt->DrawTextLayout(D2D1::Point2F(left + off * 0.5f, ty + off), sh.Get(), shadow_b.Get());
+			}
+			rt->DrawTextLayout(D2D1::Point2F(left, ty), lay.Get(), text_b.Get(),
+					   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+		}
+		if (FAILED(rt->EndDraw()))
+			return false;
+		WICRect r = {0, 0, (INT)w, (INT)h};
+		out.assign((size_t)w * h * 4, 0);
+		return SUCCEEDED(bmp->CopyPixels(&r, w * 4, (UINT)out.size(), out.data()));
+	}
+
 	// Forma con Direct2D: rectángulo, elipse o triángulo, color liso o degradado, con borde
 	bool draw_shape(const Element &e, std::vector<uint8_t> &out)
 	{
@@ -1540,6 +1732,8 @@ struct IcuSource {
 	std::atomic<bool> needs_key{false};
 	std::atomic<size_t> keys_seen{0};
 	float key_wait = 0, key_retry = 0;
+	std::atomic<bool> chat_list{false}; // elemento suelto «Chat: Listado»: se puede estirar con el mouse
+	float stretch_wait = 0;
 	int interval_s = 3, hide_after_s = 60;
 	uint64_t config_version = 0;
 	uint64_t data_gen = 0; // sube cuando llega algo por WebSocket
@@ -1669,7 +1863,34 @@ void IcuSource::render_texts(TextRenderer &tr)
 					if (stop)
 						return;
 				}
-			if (!tr.draw(j.el, j.text, px, ems.empty() ? nullptr : &ems))
+			if (j.el.is_chat) {
+				std::vector<TextRenderer::ChatRow> rows;
+				// Más filas que renglones no entran: no hace falta bajar esas fotos
+				size_t top = (size_t)(j.el.h / (j.el.size > 0 ? j.el.size : 1)) + 1;
+				for (size_t a = 0, b; rows.size() < top && (b = j.text.find('\x1e', a)) != std::string::npos; a = b + 1) {
+					std::string line = j.text.substr(a, b - a), cell[4];
+					int c = 0;
+					for (char ch : line) {
+						if (ch == '\x1f')
+							c = c < 3 ? c + 1 : 3;
+						else
+							cell[c] += ch == '\n' || ch == '\r' ? ' ' : ch;
+					}
+					if (cell[0].empty() && cell[1].empty())
+						continue;
+					TextRenderer::ChatRow row;
+					row.author = to_wide(cell[0]);
+					row.text = to_wide(cell[1]);
+					row.amount = to_wide(cell[2]);
+					if (j.el.photos && !cell[3].empty())
+						image_bytes(cell[3], row.photo, &cancel);
+					if (stop)
+						return;
+					rows.push_back(std::move(row));
+				}
+				if (!tr.draw_chat(j.el, rows, px, ems))
+					px.clear();
+			} else if (!tr.draw(j.el, j.text, px, ems.empty() ? nullptr : &ems))
 				px.clear();
 		}
 		if (stop)
@@ -1859,7 +2080,8 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 		}
 		Element e;
 		e.sig = std::string(obs_data_get_json(o)) + "|" + idx;
-		e.is_text = type == "text";
+		e.is_chat = type == "chat";
+		e.is_text = type == "text" || e.is_chat;
 		e.is_image = type == "image";
 		e.is_shape = type == "shape";
 		e.x = ox + clampf(obs_data_get_double(o, "x"), -8192, 8192);
@@ -1874,7 +2096,18 @@ static void parse_elements(obs_data_array_t *arr, float ox, float oy, const std:
 		if (!e.show_if.empty())
 			collect_endpoints("{" + e.show_if + "}", eps);
 		if (e.is_text) {
-			e.text = with_index(obs_data_get_string(o, "text"), idx);
+			if (e.is_chat) {
+				// La API manda hasta 50 mensajes (los que diga la consulta), el más nuevo primero
+				for (int k = 1; k <= 50; k++) {
+					std::string m = "{chat.messages_" + std::to_string(k) + "_";
+					e.text += m + "author}\x1f" + m + "text}\x1f" + m + "amount_text}\x1f" + m + "photo}\x1e";
+				}
+				e.author_argb = parse_color(obs_data_get_string(o, "author_color"), 0xFF3FF29A);
+				if (obs_data_has_user_value(o, "photos"))
+					e.photos = obs_data_get_bool(o, "photos");
+				e.newest_top = strcmp(obs_data_get_string(o, "newest"), "top") == 0;
+			} else
+				e.text = with_index(obs_data_get_string(o, "text"), idx);
 			if (*obs_data_get_string(o, "font"))
 				e.font = obs_data_get_string(o, "font");
 			if (obs_data_has_user_value(o, "size"))
@@ -2038,6 +2271,7 @@ void IcuSource::apply(obs_data_t *settings)
 	std::string layout = mode == "single" ? single_layout(settings)
 			     : is_view	      ? std::string(obs_data_get_string(settings, "view_layout"))
 					      : std::string(obs_data_get_string(settings, "layout"));
+	chat_list = is_chat_list(settings);
 	if (is_view && layout.empty())
 		layout = "{\"width\":1920,\"height\":1080,\"elements\":[]}";
 	obs_data_t *root = obs_data_create_from_json(layout.c_str());
@@ -2077,6 +2311,15 @@ void IcuSource::apply(obs_data_t *settings)
 				next[i].tex = o.tex;
 				o.tex = nullptr;
 			}
+			// El listado del chat con otro tamaño: hasta que esté el dibujo nuevo sigue el anterior, sin parpadear
+			for (auto &n : next)
+				for (auto &o : elements)
+					if (n.is_chat && o.is_chat && !n.tex && !n.rendered && o.tex) {
+						n.tex = o.tex;
+						n.shown = o.shown;
+						n.alpha = o.alpha;
+						o.tex = nullptr;
+					}
 			for (auto &e : elements)
 				if (e.tex)
 					graveyard.push_back(e.tex);
@@ -2359,6 +2602,11 @@ static void icu_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "single_w", 800);
 	obs_data_set_default_int(settings, "single_h", 100);
 	obs_data_set_default_int(settings, "single_pad", 0);
+	obs_data_set_default_int(settings, "chat_bg_color", 0xFF000000);
+	obs_data_set_default_int(settings, "chat_bg_opacity", 50);
+	obs_data_set_default_int(settings, "chat_author_color", 0xFF9AF23F);
+	obs_data_set_default_bool(settings, "chat_photos", true);
+	obs_data_set_default_string(settings, "chat_newest", "bottom");
 	obs_data_set_default_int(settings, "chat_count", 4);
 	obs_data_set_default_int(settings, "chat_cols", 1);
 	obs_data_set_default_string(settings, "chat_order", "up");
@@ -2520,6 +2768,15 @@ static void show_mode(obs_properties_t *props, obs_data_t *settings)
 	obs_property_set_visible(obs_properties_get(props, "grp_card"), m != "single" && !view);
 	obs_property_set_visible(obs_properties_get(props, "grp_single"), m == "single");
 	obs_property_set_visible(obs_properties_get(props, "grp_view"), view);
+	// Elemento suelto: los controles del texto o los del listado del chat
+	if (m == "single") {
+		bool list = is_chat_list(settings);
+		for (const char *n : {"single_text", "single_title", "single_bg", "single_align", "single_wrap", "single_anim",
+				      "single_show_if"})
+			obs_property_set_visible(obs_properties_get(props, n), !list);
+		for (const char *n : {"chat_bg_color", "chat_bg_opacity", "chat_author_color", "chat_photos", "chat_newest"})
+			obs_property_set_visible(obs_properties_get(props, n), list);
+	}
 	// La vista no usa clave: el enlace ya da acceso a lo que muestra
 	for (const char *name : {"key_id", "key_app", "key_info"}) {
 		obs_property_t *kp = obs_properties_get(props, name);
@@ -2535,16 +2792,36 @@ static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *
 }
 
 // Elegir un dato de la lista lo agrega al texto
-static bool field_changed(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+static bool field_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	const char *f = obs_data_get_string(settings, "single_field");
-	if (!*f)
-		return false;
+	if (is_chat_list(settings)) {
+		// Primera vez: el tamaño de un renglón no sirve para una lista
+		if (obs_data_get_int(settings, "single_h") < 200) {
+			obs_data_set_int(settings, "single_w", 600);
+			obs_data_set_int(settings, "single_h", 800);
+			obs_data_set_int(settings, "single_pad", 16);
+			obs_data_t *old = obs_data_get_obj(settings, "single_font"), *font = obs_data_create();
+			obs_data_apply(font, old);
+			obs_data_release(old);
+			obs_data_set_int(font, "size", 28);
+			obs_data_set_int(font, "flags", 0);
+			obs_data_set_obj(settings, "single_font", font);
+			obs_data_release(font);
+		}
+		show_mode(props, settings);
+		return true;
+	}
+	if (!*f) {
+		show_mode(props, settings);
+		return true;
+	}
 	std::string text = obs_data_get_string(settings, "single_text");
 	if (!text.empty() && text.back() != ' ')
 		text += ' ';
 	obs_data_set_string(settings, "single_text", (text + f).c_str());
 	obs_data_set_string(settings, "single_field", "");
+	show_mode(props, settings);
 	return true;
 }
 
@@ -2679,9 +2956,80 @@ static void update_check(std::string family)
 	obs_data_release(st);
 }
 
+// Listado del chat: al estirarlo con el mouse en la vista previa, OBS agranda la imagen (la letra se deformaría).
+// Acá ese tamaño pasa a ser el ancho y el alto de la lista y la escala vuelve a 1, también durante el arrastre: la letra
+// queda siempre del tamaño elegido y lo que cambia es cuántos mensajes entran (Sergio, 21/12/2026).
+struct StretchSearch {
+	obs_source_t *source;
+	obs_sceneitem_t *item = nullptr;
+	float w = 0, h = 0;
+};
+
+static bool stretch_item(obs_scene_t *, obs_sceneitem_t *item, void *data)
+{
+	auto *f = (StretchSearch *)data;
+	if (obs_sceneitem_is_group(item)) {
+		obs_sceneitem_group_enum_items(item, stretch_item, data);
+		return !f->item;
+	}
+	if (obs_sceneitem_get_source(item) != f->source || obs_sceneitem_locked(item) ||
+	    obs_sceneitem_get_bounds_type(item) != OBS_BOUNDS_NONE)
+		return true;
+	struct vec2 sc;
+	struct obs_sceneitem_crop crop;
+	obs_sceneitem_get_scale(item, &sc);
+	obs_sceneitem_get_crop(item, &crop);
+	float w = (float)obs_source_get_width(f->source), h = (float)obs_source_get_height(f->source);
+	// Espejado o recortado: se deja como está
+	if (sc.x <= 0 || sc.y <= 0 || crop.left || crop.right || crop.top || crop.bottom ||
+	    (fabsf(w * sc.x - w) < 1 && fabsf(h * sc.y - h) < 1))
+		return true;
+	f->item = item;
+	f->w = w * sc.x;
+	f->h = h * sc.y;
+	obs_sceneitem_addref(item);
+	return false;
+}
+
+static void stretch_task(void *param)
+{
+	auto *weak = (obs_weak_source_t *)param;
+	obs_source_t *src = obs_weak_source_get_source(weak);
+	obs_weak_source_release(weak);
+	if (!src)
+		return;
+	StretchSearch f{src};
+		obs_enum_scenes(
+			[](void *data, obs_source_t *scene) {
+				obs_scene_enum_items(obs_scene_from_source(scene), stretch_item, data);
+				return !((StretchSearch *)data)->item;
+			},
+			&f);
+	if (f.item) {
+		int w = (int)(clampf(f.w, 40, 7680) + 0.5f), h = (int)(clampf(f.h, 40, 4320) + 0.5f);
+		obs_data_t *st = obs_source_get_settings(src);
+		obs_data_set_int(st, "single_w", w);
+		obs_data_set_int(st, "single_h", h);
+		struct vec2 one;
+		vec2_set(&one, 1.0f, 1.0f);
+		// Directo y no con obs_source_update, que lo deja para el cuadro siguiente: OBS calcula la escala del arrastre con
+		// el tamaño de la fuente, así que tamaño y escala tienen que cambiar juntos (los dos en el hilo de la ventana)
+		((IcuSource *)obs_obj_get_data(src))->apply(st);
+		obs_sceneitem_set_scale(f.item, &one);
+		obs_data_release(st);
+		obs_sceneitem_release(f.item);
+	}
+	obs_source_release(src);
+}
+
 static void source_tick(void *data, float seconds)
 {
 	IcuSource *s = (IcuSource *)data;
+	s->stretch_wait += seconds;
+	if (s->chat_list && s->showing && s->stretch_wait >= 0.04f) {
+		s->stretch_wait = 0;
+		obs_queue_task(OBS_TASK_UI, stretch_task, obs_source_get_weak_source(s->source), false);
+	}
 	s->key_wait += seconds;
 	s->key_retry += seconds;
 	if (s->key_wait < 3)
@@ -2890,7 +3238,19 @@ static obs_properties_t *icu_properties(void *p)
 	obs_property_int_set_suffix(obs_properties_add_int(single, "single_h", "Alto", 1, 4320, 1), " px");
 	obs_property_t *pad = obs_properties_add_int(single, "single_pad", "Margen", 0, 500, 1);
 	obs_property_int_set_suffix(pad, " px");
-	obs_property_set_long_description(pad, "A los costados del texto.");
+	obs_property_set_long_description(pad, "A los costados del texto (en el listado del chat, también del lado del mensaje nuevo).");
+	// Solo para «Chat: Listado»
+	obs_properties_add_color(single, "chat_author_color", "Color del autor");
+	obs_properties_add_color(single, "chat_bg_color", "Color del fondo");
+	obs_property_t *cbo = obs_properties_add_int_slider(single, "chat_bg_opacity", "Opacidad del fondo", 0, 100, 1);
+	obs_property_int_set_suffix(cbo, " %");
+	obs_property_set_long_description(cbo, "0 % = fondo transparente.");
+	obs_property_t *cn = obs_properties_add_list(single, "chat_newest", "Mensaje nuevo", OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(cn, "Abajo", "bottom");
+	obs_property_list_add_string(cn, "Arriba", "top");
+	obs_property_t *cph = obs_properties_add_bool(single, "chat_photos", "Foto del usuario");
+	obs_property_set_long_description(cph, "La foto de cada autor a la izquierda del mensaje.");
 	obs_property_t *wrap = obs_properties_add_bool(single, "single_wrap", "Varios renglones");
 	obs_property_set_long_description(wrap, "Partir el texto en renglones si no entra en el ancho.");
 	obs_property_t *an = obs_properties_add_list(single, "single_anim", "Animación", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -3077,8 +3437,14 @@ static void draw_texture(Element &e, float opacity, const AnimPose &pose = AnimP
 		gs_matrix_translate3f(-e.w / 2, -e.h / 2, 0.0f);
 	} else
 		gs_matrix_translate3f(e.x + pose.dx, e.y + pose.dy, 0.0f);
-	while (gs_effect_loop(eff, "Draw"))
-		gs_draw_sprite(e.tex, 0, (uint32_t)e.w, (uint32_t)e.h);
+	if (e.is_chat && !e.newest_top)
+		gs_matrix_translate3f(0.0f, e.h - (float)gs_texture_get_height(e.tex), 0.0f);
+	while (gs_effect_loop(eff, "Draw")) {
+		if (e.is_chat) // siempre a tamaño real: la letra no se estira
+			gs_draw_sprite(e.tex, 0, 0, 0);
+		else
+			gs_draw_sprite(e.tex, 0, (uint32_t)e.w, (uint32_t)e.h);
+	}
 	gs_matrix_pop();
 	gs_blend_state_pop();
 }

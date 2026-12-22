@@ -51,6 +51,10 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
      (espectadores, puesto, último mensaje…) y se pueden escribir textos fijos alrededor, por ejemplo
      `👀 {channel.viewers:n}`. Se eligen letra, color, fondo (transparente = sin fondo), alineación, ancho, alto,
      margen, si parte en renglones y «Mostrar solo si».
+     Con **Chat: Listado** en «Agregar dato» el elemento es la lista del chat, con foto, autor y mensaje. Al estirarlo
+     en la vista previa (o con ancho y alto) entran más mensajes; la letra queda siempre del tamaño elegido. El fondo
+     es de un color con su opacidad, y con 0 % queda transparente. Muestra como mucho los mensajes que manda la
+     consulta («Mensajes del chat» en Acceso remoto, hasta 50).
    - **Vista de la web**: se pega el enlace de una vista armada en el panel (Integración > Vistas para superponer) y
      la placa se dibuja como en la web: elementos, posiciones, colores, títulos y animación. No hace falta clave:
      el enlace da acceso solo a lo que muestra esa vista. Si la vista se cambia en el panel, la fuente la actualiza
