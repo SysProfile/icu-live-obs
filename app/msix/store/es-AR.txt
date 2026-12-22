@@ -1,0 +1,70 @@
+FICHA DE LA MICROSOFT STORE · ICU.Live para OBS · es-AR
+
+== Nombre del producto ==
+ICU.Live para OBS
+
+== Descripción ==
+ICU.Live para OBS lleva los datos de tu canal a tu transmisión: espectadores, chat, encuestas, metas y ranking, en tiempo real y dentro de OBS Studio.
+
+La app instala el plugin en OBS, guarda la clave de tu consulta y mantiene todo listo para usar. No hace falta copiar archivos ni pegar la clave en cada escena.
+
+CÓMO SE USA
+1. Pegás la clave de tu consulta de ICU.Live y la app la valida.
+2. La app copia el plugin en OBS Studio.
+3. En OBS agregás una fuente «ICU.Live» y elegís qué mostrar.
+
+QUÉ PODÉS PONER EN PANTALLA
+• Tarjetas armadas: canal, chat, encuesta, meta, mensaje destacado y más, con tu letra y tus colores.
+• Elementos sueltos: un dato con tu texto, el listado del chat, barras de encuesta y de meta, el ranking o la programación. Se estiran en la vista previa.
+• Vistas de la web: las que armás en el panel de ICU.Live se ven igual en OBS.
+• Títulos GT de vMix importados como tarjeta.
+
+PARA COMENZAR
+Necesitás OBS Studio, una cuenta de ICU.Live y la clave de una consulta, que se crea en el panel (Integración > Acceso remoto).
+
+Las claves se guardan cifradas en tu computadora.
+
+ICU.Live para OBS es un producto de SysProfile S.R.L. No está afiliado a OBS Project. El plugin es de código abierto (GPL-2.0-or-later).
+
+== Características del producto (una por renglón, sin viñetas) ==
+Espectadores, me gusta, puesto y programa en tiempo real.
+Listado del chat con foto, que se estira a lo ancho y a lo alto.
+Encuestas, metas y ánimo del chat con barras.
+Ranking en vivo con tu canal resaltado.
+Mensaje destacado, Super Chat, sorteo y ronda de likes.
+Letra, colores, fondo y animación a elección.
+La clave se carga una sola vez y se guarda cifrada.
+La app instala el plugin en OBS y permite actualizarlo.
+
+== Descripción breve ==
+Los datos de tu canal en OBS Studio: espectadores, chat, encuestas, metas y ranking en tiempo real.
+
+== Requisitos adicionales: mínimos ==
+OBS Studio de 64 bits
+Cuenta de ICU.Live y la clave de una consulta
+Conexión a internet
+
+== Términos de búsqueda ==
+OBS
+plugin OBS
+chat en vivo
+espectadores
+encuesta
+streaming
+ICU.Live
+
+== Copyright y marca registrada ==
+© 2026 SysProfile S.R.L.
+
+== Direcciones ==
+Sitio web: https://icu.live
+Privacidad: https://icu.live/privacy.php
+
+== Capturas: pendientes (1920×1080, con datos de muestra) ==
+01 la app con una clave cargada · 02 listado del chat en OBS · 03 encuesta y meta · 04 ranking
+
+== Notas para la certificación (en inglés, las lee el revisor) ==
+This app is a companion for OBS Studio (https://obsproject.com). It validates the user's ICU.Live query key against https://cdn.icu.live and copies its own OBS plugin, included in this package, to C:\ProgramData\obs-studio\plugins\icu-live, the folder where OBS Studio loads third-party plugins. It does not download code and does not require administrator rights.
+runFullTrust: the app is a desktop (WinForms) application and must write the plugin to that shared folder, outside the package storage, so that OBS Studio can load it.
+To test: install OBS Studio, open this app, paste the test key below, press "Validar y agregar", then open OBS Studio and add an "ICU.Live" source.
+Test key: (cargarla solo en Partner Center, nunca en este archivo)
