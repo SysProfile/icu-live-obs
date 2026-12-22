@@ -31,10 +31,13 @@
 #include <sddl.h>
 #include <appmodel.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <array>
 #include <map>
 #include <random>
@@ -2004,7 +2007,108 @@ struct ImageBytes {
 static std::mutex images_lock;
 static std::map<std::string, ImageBytes> images;
 
-static bool image_bytes(const std::string &url, std::vector<BYTE> &out, std::atomic<HINTERNET> *cancel)
+// Emotes y fotos del chat guardados en la PC (%LOCALAPPDATA%\\ICU.Live\\chat-images), para no volver a bajarlos cada vez
+// que se abre OBS. Las imágenes de la placa no se guardan: el usuario puede cambiarlas sin cambiar la dirección.
+static const uintmax_t DISK_IMAGES_MAX = 100ull * 1024 * 1024;
+
+// La primera vez crea la carpeta y, si pasa del tope, borra lo más viejo hasta dejar la mitad
+static const std::filesystem::path &disk_images_folder()
+{
+	static const std::filesystem::path folder = [] {
+		namespace fs = std::filesystem;
+		fs::path f;
+		PWSTR w = nullptr;
+		if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &w)))
+			f = fs::path(w) / L"ICU.Live" / L"chat-images";
+		CoTaskMemFree(w);
+		if (f.empty())
+			return f;
+		std::error_code ec;
+		fs::create_directories(f, ec);
+		std::vector<std::pair<fs::file_time_type, fs::path>> files;
+		uintmax_t total = 0;
+		for (fs::directory_iterator it(f, ec), end; !ec && it != end; it.increment(ec)) {
+			std::error_code fe;
+			if (!it->is_regular_file(fe))
+				continue;
+			uintmax_t n = it->file_size(fe);
+			auto at = it->last_write_time(fe);
+			if (fe)
+				continue;
+			total += n;
+			files.emplace_back(at, it->path());
+		}
+		if (total > DISK_IMAGES_MAX) {
+			std::sort(files.begin(), files.end());
+			for (auto &file : files) {
+				if (total <= DISK_IMAGES_MAX / 2)
+					break;
+				std::error_code fe;
+				uintmax_t n = fs::file_size(file.second, fe);
+				if (!fe && fs::remove(file.second, fe))
+					total -= n < total ? n : total;
+			}
+		}
+		return f;
+	}();
+	return folder;
+}
+
+// Nombre del archivo: dos hashes distintos de la dirección, para que dos direcciones no caigan en el mismo
+static std::filesystem::path disk_image_file(const std::string &url)
+{
+	uint64_t a = 14695981039346656037ull, b = 5381;
+	for (unsigned char c : url) {
+		a = (a ^ c) * 1099511628211ull;
+		b = b * 33 + c;
+	}
+	wchar_t name[48];
+	swprintf_s(name, L"%016llx%016llx.img", (unsigned long long)a, (unsigned long long)b);
+	return disk_images_folder() / name;
+}
+
+static bool disk_image_read(const std::string &url, std::vector<BYTE> &out)
+{
+	if (disk_images_folder().empty())
+		return false;
+	std::ifstream f(disk_image_file(url), std::ios::binary);
+	if (!f)
+		return false;
+	out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+	return !out.empty();
+}
+
+static void disk_image_write(const std::string &url, const std::vector<BYTE> &bytes)
+{
+	if (disk_images_folder().empty())
+		return;
+	// Primero a un temporal: un corte a mitad no deja una imagen rota
+	std::filesystem::path to = disk_image_file(url), tmp = to;
+	tmp += L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
+	std::error_code ec;
+	{
+		std::ofstream f(tmp, std::ios::binary);
+		f.write((const char *)bytes.data(), (std::streamsize)bytes.size());
+		f.close();
+		if (!f) {
+			std::filesystem::remove(tmp, ec);
+			return;
+		}
+	}
+	std::filesystem::rename(tmp, to, ec);
+	if (ec)
+		std::filesystem::remove(tmp, ec);
+}
+
+// Que empiece como PNG, GIF, JPEG o WebP: una página de error con código 200 no se guarda
+static bool looks_like_image(const std::vector<BYTE> &b)
+{
+	return b.size() > 12 && (memcmp(b.data(), "\x89PNG", 4) == 0 || memcmp(b.data(), "GIF8", 4) == 0 ||
+				 memcmp(b.data(), "\xFF\xD8\xFF", 3) == 0 || memcmp(b.data() + 8, "WEBP", 4) == 0);
+}
+
+// on_disk: emotes y fotos del chat, que además se guardan en la PC
+static bool image_bytes(const std::string &url, std::vector<BYTE> &out, std::atomic<HINTERNET> *cancel, bool on_disk = false)
 {
 	if (url.compare(0, 6, "local:") == 0)
 		return gt_read_local_image(url.substr(6), out);
@@ -2019,12 +2123,18 @@ static bool image_bytes(const std::string &url, std::vector<BYTE> &out, std::ato
 			return it->second.ok;
 		}
 	}
-	int code = 0, ra = 0;
-	std::string body = http_get(url, "", code, ra, cancel);
 	ImageBytes ib;
-	ib.ok = code == 200 && !body.empty() && body.size() < 4 * 1024 * 1024;
-	if (ib.ok)
-		ib.bytes.assign(body.begin(), body.end());
+	ib.ok = on_disk && disk_image_read(url, ib.bytes);
+	if (!ib.ok) {
+		int code = 0, ra = 0;
+		std::string body = http_get(url, "", code, ra, cancel);
+		ib.ok = code == 200 && !body.empty() && body.size() < 4 * 1024 * 1024;
+		ib.bytes.clear();
+		if (ib.ok)
+			ib.bytes.assign(body.begin(), body.end());
+		if (ib.ok && on_disk && looks_like_image(ib.bytes))
+			disk_image_write(url, ib.bytes);
+	}
 	ib.at = now;
 	std::lock_guard<std::mutex> g(images_lock);
 	if (images.size() > 300)
@@ -2189,7 +2299,7 @@ void IcuSource::render_texts(TextRenderer &tr)
 						continue;
 					EmojiImg em;
 					em.code = to_wide(kv.first);
-					if (image_bytes(kv.second, em.bytes, &cancel))
+					if (image_bytes(kv.second, em.bytes, &cancel, true))
 						ems.push_back(std::move(em));
 					if (stop)
 						return;
@@ -2214,7 +2324,7 @@ void IcuSource::render_texts(TextRenderer &tr)
 					row.text = to_wide(cell[1]);
 					row.amount = to_wide(cell[2]);
 					if (j.el.photos && !cell[3].empty())
-						image_bytes(cell[3], row.photo, &cancel);
+						image_bytes(cell[3], row.photo, &cancel, true);
 					if (stop)
 						return;
 					rows.push_back(std::move(row));
