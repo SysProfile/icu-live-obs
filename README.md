@@ -141,7 +141,7 @@ Los mismos diseños de las plantillas, como títulos GT de vMix (probados en vMi
 igual que la columna de `https://cdn.icu.live/v1/<parte>?key=<clave>&format=vmix` que muestra, así que al conectarlo a
 un Data Source JSON vMix los une solo. La forma más rápida: en el portal de ICU.Live (https://cdn.icu.live), con tu
 consulta elegida, **Bajar los títulos para vMix** trae los 18 con un preset ya conectado y tu clave puesta. También
-están todos juntos en `ICU.Live-vMix-titulos-GT.zip`, en la última versión (Releases).
+están todos juntos en [`vmix/ICU.Live-vMix-titulos-GT.zip`](vmix/ICU.Live-vMix-titulos-GT.zip).
 
 - Las barras son texto: la columna `<campo>_bar` trae un bloque █ por cada 1 %. Si una columna se usa dos veces (las
   barras altas), la copia del campo termina en `_2`, `_3`… y va a la misma columna.
