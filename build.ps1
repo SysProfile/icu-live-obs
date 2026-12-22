@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force "$out\bin\64bit", "$root\build\obj" | Out-Nu
 
 $cl = "cl /nologo /LD /O2 /MD /EHsc /std:c++17 /utf-8 /W3 /DUNICODE /D_UNICODE /I`"$libobs`" /I`"$root\deps\gen`"" +
   " /Fo`"$root\build\obj\\`" `"$root\src\icu-live-source.cpp`" `"$root\src\gt-import.cpp`"" +
-  " /link /IMPLIB:`"$root\build\obj\icu-live.lib`" /OUT:`"$out\bin\64bit\icu-live.dll`" `"$root\deps\lib\obs.lib`" winhttp.lib d2d1.lib dwrite.lib windowscodecs.lib ole32.lib crypt32.lib shlwapi.lib xmllite.lib shell32.lib user32.lib"
+  " /link /IMPLIB:`"$root\build\obj\icu-live.lib`" /OUT:`"$out\bin\64bit\icu-live.dll`" `"$root\deps\lib\obs.lib`" winhttp.lib d2d1.lib dwrite.lib windowscodecs.lib ole32.lib crypt32.lib shlwapi.lib xmllite.lib shell32.lib user32.lib advapi32.lib"
 $cmd = "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && $cl"
 # Por un .cmd: pasarle a cmd /c rutas con espacios entre comillas desde PowerShell las rompe
 $bat = "$root\build\compile.cmd"

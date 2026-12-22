@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifiesto del paquete de la Microsoft Store de ICU.Live para OBS. build-msix.ps1 reemplaza las marcas {{...}} con la
+  identidad de app\msix\identity.ps1 (la que da Partner Center al reservar el nombre) y la versión.
+  App de escritorio de confianza total: guarda las claves y copia el plugin a C:\ProgramData\obs-studio\plugins\icu-live.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity Name="{{NAME}}" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>ICU.Live para OBS</DisplayName>
+    <PublisherDisplayName>{{PUBLISHER_DISPLAY}}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="es-AR" />
+  </Resources>
+
+  <Applications>
+    <Application Id="IcuLiveObs" Executable="ICU.Live.OBS.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="ICU.Live para OBS"
+        Description="Instala el plugin de ICU.Live en OBS Studio y guarda las claves de tus consultas."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- El plugin abre la app con icu-live-obs: (botón «Administrar las claves» y aviso de versión nueva) -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="icu-live-obs">
+            <uap:DisplayName>ICU.Live para OBS</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Valida las claves contra la API de ICU.Live (cdn.icu.live). -->
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

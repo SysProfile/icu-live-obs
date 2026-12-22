@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ICU.Live para OBS: la app de la Microsoft Store que guarda las claves de la API y copia el plugin a la carpeta de
+       plugins de OBS (C:\ProgramData\obs-studio\plugins\icu-live). Se empaqueta en MSIX con ..\build-msix.ps1. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ICU.Live.OBS</AssemblyName>
+    <RootNamespace>IcuLiveObs</RootNamespace>
+    <ApplicationIcon>..\installer\icu-live.ico</ApplicationIcon>
+    <Version>1.5.0</Version>
+    <Company>SysProfile S.R.L.</Company>
+    <Product>ICU.Live para OBS</Product>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>es</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

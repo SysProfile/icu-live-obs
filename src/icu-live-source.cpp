@@ -27,6 +27,9 @@
 #include <dpapi.h>
 #include <shlwapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <sddl.h>
+#include <appmodel.h>
 
 #include <atomic>
 #include <chrono>
@@ -43,8 +46,8 @@
 
 OBS_DECLARE_MODULE()
 
-// Versión del plugin: igual que AppVersion de installer/icu-live-obs.iss y que la etiqueta del release (v1.4.0)
-#define ICU_PLUGIN_VERSION "1.4.0"
+// Versión del plugin: igual que la de la app ICU.Live para OBS (app/IcuLiveObs.csproj), que lo trae adentro
+#define ICU_PLUGIN_VERSION "1.5.0"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -90,6 +93,17 @@ static std::wstring to_wide(const std::string &s)
 	std::wstring w(n, L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
 	return w;
+}
+
+static std::string from_wide(const wchar_t *w)
+{
+	if (!w || !*w)
+		return std::string();
+	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+	std::string s(n > 0 ? n - 1 : 0, '\0');
+	if (n > 1)
+		WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
+	return s;
 }
 
 // GET https://… con WinHTTP; devuelve el cuerpo o vacío si falla
@@ -217,9 +231,9 @@ static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &ou
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Claves: no se guardan en la colección de escenas (que se exporta y se comparte) sino cifradas con DPAPI, para el
-// usuario de Windows, en la configuración del plugin (plugin_config/icu-live/keys.json). La fuente guarda solo una
-// referencia («key_ref») y los últimos 4 caracteres para mostrarlos.
+// Claves de antes de la app (hasta la 1.4.0 se pegaban en la fuente): cifradas con DPAPI en la configuración del plugin
+// (plugin_config/icu-live/keys.json), con una referencia («key_ref») en la fuente. Solo se leen, para que esas fuentes
+// sigan andando; las nuevas se eligen de la app (ver «Claves de la app ICU.Live para OBS»).
 
 static std::mutex keys_lock;
 
@@ -228,16 +242,6 @@ static std::string keys_file()
 	char *p = obs_module_config_path("keys.json");
 	std::string out = p ? p : "";
 	bfree(p);
-	return out;
-}
-
-static std::string b64(const BYTE *d, DWORD n)
-{
-	DWORD len = 0;
-	CryptBinaryToStringA(d, n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &len);
-	std::string out(len, '\0');
-	CryptBinaryToStringA(d, n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, &out[0], &len);
-	out.resize(len);
 	return out;
 }
 
@@ -253,35 +257,18 @@ static std::vector<BYTE> unb64(const std::string &s)
 	return out;
 }
 
-static std::string new_key_ref()
+static std::string decrypt_b64(const std::string &enc)
 {
-	std::random_device rd;
-	char buf[33];
-	for (int i = 0; i < 4; i++)
-		snprintf(buf + i * 8, 9, "%08x", (unsigned)rd());
-	return buf;
-}
-
-static bool store_key(const std::string &ref, const std::string &key)
-{
-	DATA_BLOB in = {(DWORD)key.size(), (BYTE *)key.data()}, out = {};
-	if (!CryptProtectData(&in, L"ICU.Live", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
-		return false;
-	std::string enc = b64(out.pbData, out.cbData);
+	std::vector<BYTE> raw = unb64(enc);
+	if (raw.empty())
+		return "";
+	DATA_BLOB in = {(DWORD)raw.size(), raw.data()}, out = {};
+	if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return ""; // cifrada por otro usuario u otra PC
+	std::string key((const char *)out.pbData, out.cbData);
+	SecureZeroMemory(out.pbData, out.cbData);
 	LocalFree(out.pbData);
-	std::lock_guard<std::mutex> g(keys_lock);
-	std::string path = keys_file();
-	if (path.empty())
-		return false;
-	std::string dir = path.substr(0, path.find_last_of("/\\"));
-	os_mkdirs(dir.c_str());
-	obs_data_t *all = obs_data_create_from_json_file_safe(path.c_str(), "bak");
-	if (!all)
-		all = obs_data_create();
-	obs_data_set_string(all, ref.c_str(), enc.c_str());
-	bool ok = obs_data_save_json_safe(all, path.c_str(), "tmp", "bak");
-	obs_data_release(all);
-	return ok;
+	return key;
 }
 
 static std::string load_key(const std::string &ref)
@@ -297,16 +284,83 @@ static std::string load_key(const std::string &ref)
 		enc = obs_data_get_string(all, ref.c_str());
 		obs_data_release(all);
 	}
-	std::vector<BYTE> raw = unb64(enc);
-	if (raw.empty())
-		return "";
-	DATA_BLOB in = {(DWORD)raw.size(), raw.data()}, out = {};
-	if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
-		return ""; // cifrada por otro usuario u otra PC
-	std::string key((const char *)out.pbData, out.cbData);
-	SecureZeroMemory(out.pbData, out.cbData);
-	LocalFree(out.pbData);
-	return key;
+	return decrypt_b64(enc);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Claves de la app ICU.Live para OBS (21/12/2026): el plugin ya no pide la clave. La app de la Microsoft Store la valida
+// contra la API y la guarda cifrada (DPAPI, usuario de Windows) en C:\ProgramData\ICU.Live\obs\keys-<SID>.json, fuera de
+// AppData porque lo que una app MSIX escribe ahí queda en su carpeta virtual. Cada fuente elige una (key_id); las fuentes
+// de antes siguen con la suya (key_ref) hasta que se elija otra.
+
+struct AppKey {
+	std::string id, name, channel, hint, enc;
+};
+
+static std::string programdata_dir()
+{
+	PWSTR w = nullptr;
+	std::string out;
+	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &w)))
+		out = from_wide(w);
+	CoTaskMemFree(w);
+	return out.empty() ? "C:\\ProgramData" : out;
+}
+
+static std::string user_sid()
+{
+	HANDLE tok = nullptr;
+	std::string out;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+		return out;
+	DWORD len = 0;
+	GetTokenInformation(tok, TokenUser, nullptr, 0, &len);
+	std::vector<BYTE> buf(len);
+	LPSTR str = nullptr;
+	if (len && GetTokenInformation(tok, TokenUser, buf.data(), len, &len) &&
+	    ConvertSidToStringSidA(((TOKEN_USER *)buf.data())->User.Sid, &str)) {
+		out = str;
+		LocalFree(str);
+	}
+	CloseHandle(tok);
+	return out;
+}
+
+static std::vector<AppKey> app_keys()
+{
+	std::vector<AppKey> out;
+	std::string path = programdata_dir() + "\\ICU.Live\\obs\\keys-" + user_sid() + ".json";
+	obs_data_t *root = obs_data_create_from_json_file(path.c_str());
+	if (!root)
+		return out;
+	obs_data_array_t *arr = obs_data_get_array(root, "keys");
+	size_t n = arr ? obs_data_array_count(arr) : 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *o = obs_data_array_item(arr, i);
+		AppKey k{obs_data_get_string(o, "id"), obs_data_get_string(o, "name"), obs_data_get_string(o, "channel"),
+			 obs_data_get_string(o, "hint"), obs_data_get_string(o, "enc")};
+		if (!k.id.empty() && !k.enc.empty())
+			out.push_back(k);
+		obs_data_release(o);
+	}
+	obs_data_array_release(arr);
+	obs_data_release(root);
+	return out;
+}
+
+static std::string app_key(const std::string &id)
+{
+	for (auto &k : app_keys())
+		if (k.id == id)
+			return decrypt_b64(k.enc);
+	return "";
+}
+
+// Abre la app (protocolo icu-live-obs:, lo registra el paquete); sin la app, la página de ICU.Live
+static void open_companion_app()
+{
+	if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"icu-live-obs:", nullptr, nullptr, SW_SHOWNORMAL) <= 32)
+		ShellExecuteW(nullptr, L"open", L"https://icu.live/", nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // Solo https://cdn.icu.live (puerto 443, sin usuario, consulta ni fragmento): la clave no sale hacia otro lado.
@@ -1724,15 +1778,6 @@ void IcuSource::fetch_loop()
 		CoUninitialize();
 }
 
-static std::string clean_key(const std::string &raw, bool &valid)
-{
-	size_t a = raw.find_first_not_of(" \t\r\n"), b = raw.find_last_not_of(" \t\r\n");
-	std::string k = a == std::string::npos ? "" : raw.substr(a, b - a + 1);
-	valid = k.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") ==
-		std::string::npos;
-	return valid ? k : "";
-}
-
 static float clampf(double v, double lo, double hi)
 {
 	return (float)(v < lo ? lo : (v > hi ? hi : v));
@@ -2016,26 +2061,25 @@ void IcuSource::apply(obs_data_t *settings)
 		}
 		sync_group_hotkeys(this, groups);
 	}
-	// Una clave recién escrita se cifra aparte y sale de la configuración de la fuente (y de la colección de escenas)
-	bool key_ok = true, key_store_failed = false;
-	std::string typed = obs_data_get_string(settings, "key");
-	if (!typed.empty()) {
-		std::string clean = clean_key(typed, key_ok);
-		if (key_ok && !clean.empty()) {
-			std::string ref = new_key_ref(); // nueva siempre: una fuente duplicada no cambia la clave de la otra
-			if (store_key(ref, clean)) {
-				obs_data_set_string(settings, "key_ref", ref.c_str());
-				obs_data_set_string(settings, "key_hint", clean.substr(clean.size() > 4 ? clean.size() - 4 : 0).c_str());
-			} else {
-				key_store_failed = true;
-			}
-		}
-		// Siempre se borra de la configuración (aunque sea inválida o no se haya podido guardar): nunca queda en claro
-		obs_data_set_string(settings, "key", "");
-	}
+	// La clave: la elegida de la app (key_id); si no hay, la de antes (key_ref); si no, la única cargada en la app
+	bool key_ok = true, key_store_failed = false, key_gone = false;
+	std::string key_id = obs_data_get_string(settings, "key_id");
 	std::string ref = obs_data_get_string(settings, "key_ref");
-	std::string k = is_view ? (vid.empty() ? "" : "view:" + vid) : load_key(ref);
-	bool k_missing_here = !is_view && !ref.empty() && k.empty();
+	std::string k;
+	if (is_view) {
+		k = vid.empty() ? "" : "view:" + vid;
+	} else if (!key_id.empty()) {
+		k = app_key(key_id);
+		key_gone = k.empty();
+	} else if (!ref.empty()) {
+		k = load_key(ref);
+	} else {
+		std::vector<AppKey> all = app_keys();
+		if (all.size() == 1)
+			k = decrypt_b64(all[0].enc);
+	}
+	bool k_missing_here = !is_view && key_id.empty() && !ref.empty() && k.empty();
+	bool k_none = !is_view && k.empty() && !key_gone && !k_missing_here;
 	std::string b_check = obs_data_get_string(settings, "base_url");
 	bool base_ok = base_allowed(b_check);
 	if (!base_ok)
@@ -2071,8 +2115,12 @@ void IcuSource::apply(obs_data_t *settings)
 			layout_error = "No se pudo guardar la clave cifrada: pegala de nuevo";
 		else if (!base_ok)
 			layout_error = "La dirección de la API tiene que ser https://cdn.icu.live/… (por ejemplo https://cdn.icu.live/v1/)";
+		else if (key_gone)
+			layout_error = "La clave elegida ya no está en la app ICU.Live para OBS: elegí otra en las propiedades";
 		else if (k_missing_here)
-			layout_error = "La clave guardada no se puede leer en esta PC o con este usuario: pegala de nuevo";
+			layout_error = "La clave guardada no se puede leer en esta PC o con este usuario: elegí una de la app ICU.Live para OBS";
+		else if (k_none)
+			layout_error = "Elegí la clave en las propiedades (se cargan en la app ICU.Live para OBS)";
 		else if (is_view && vid.empty())
 			layout_error = "Pegá el enlace de la vista (Vistas para superponer > Copiar enlace)";
 	}
@@ -2421,10 +2469,11 @@ static void show_mode(obs_properties_t *props, obs_data_t *settings)
 	obs_property_set_visible(obs_properties_get(props, "grp_single"), m == "single");
 	obs_property_set_visible(obs_properties_get(props, "grp_view"), view);
 	// La vista no usa clave: el enlace ya da acceso a lo que muestra
-	obs_property_set_visible(obs_properties_get(props, "key"), !view);
-	obs_property_t *ki = obs_properties_get(props, "key_info");
-	if (ki)
-		obs_property_set_visible(ki, !view);
+	for (const char *name : {"key_id", "key_app", "key_info"}) {
+		obs_property_t *kp = obs_properties_get(props, name);
+		if (kp)
+			obs_property_set_visible(kp, !view);
+	}
 }
 
 static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
@@ -2448,18 +2497,15 @@ static bool field_changed(obs_properties_t *, obs_property_t *, obs_data_t *sett
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Aviso de versión nueva (20/12/2026): al cargar, un hilo pregunta a GitHub cuál es el último release (como mucho una
-// vez por día; la respuesta queda en update.json). Si es más nuevo que ICU_PLUGIN_VERSION, avisa con un cartel una
-// sola vez por versión y, hasta actualizar, con un aviso y un botón «Descargar» arriba de las propiedades.
-static const char *UPDATE_API = "https://api.github.com/repos/SysProfile/icu-live-obs/releases/latest";
-static const char *UPDATE_PAGE = "https://github.com/SysProfile/icu-live-obs/releases/latest";
+// Aviso de versión nueva (21/12/2026): el plugin se instala y se actualiza con la app ICU.Live para OBS de la Microsoft
+// Store. La Store actualiza la app (y la copia del plugin que trae adentro), pero la copia en la carpeta de OBS la hace la
+// app cuando se abre. Al cargar, el plugin mira la versión que trae el paquete instalado (plugin\\version.txt) y, si es
+// más nueva, avisa con un cartel una vez por versión y, hasta actualizar, con un aviso y un botón en las propiedades.
 static const wchar_t *UPDATE_BOX_TITLE = L"ICU.Live para OBS: versión nueva";
 static std::mutex update_lock;
-static std::string update_version; // última versión publicada, si es más nueva que la instalada
-static std::string update_url;
+static std::string update_version; // versión del plugin que trae la app, si es más nueva que la cargada
 static std::thread update_thread;
 static std::atomic<bool> update_stop{false};
-static std::atomic<HINTERNET> update_cancel{nullptr};
 
 // «v1.10.2» -> {1, 10, 2}
 static std::vector<int> version_parts(const std::string &v)
@@ -2500,83 +2546,94 @@ static void update_wait(int seconds)
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 
-static void update_check()
+static std::string read_small(const std::string &path)
 {
+	char *txt = os_quick_read_utf8_file(path.c_str());
+	std::string out = txt ? txt : "";
+	bfree(txt);
+	while (!out.empty() && (unsigned char)out.back() <= ' ')
+		out.pop_back();
+	size_t a = 0;
+	while (a < out.size() && (unsigned char)out[a] <= ' ')
+		a++;
+	return out.substr(a);
+}
+
+static std::string plugin_dir()
+{
+	return programdata_dir() + "\\obs-studio\\plugins\\icu-live";
+}
+
+// Familia del paquete de la app que copió el plugin (package.txt, lo escribe la app); vacío si se copió a mano
+static std::string installer_family()
+{
+	return read_small(plugin_dir() + "\\package.txt");
+}
+
+// Carpeta del paquete instalado de esa familia; vacío si la app ya no está instalada
+static std::string package_path(const std::string &family)
+{
+	std::wstring fam = to_wide(family);
+	UINT32 count = 0, buflen = 0;
+	if (GetPackagesByPackageFamily(fam.c_str(), &count, nullptr, &buflen, nullptr) != ERROR_INSUFFICIENT_BUFFER ||
+	    count == 0)
+		return "";
+	std::vector<PWSTR> names(count);
+	std::vector<wchar_t> buf(buflen);
+	if (GetPackagesByPackageFamily(fam.c_str(), &count, names.data(), &buflen, buf.data()) != ERROR_SUCCESS ||
+	    count == 0)
+		return "";
+	UINT32 plen = 0;
+	if (GetPackagePathByFullName(names[0], &plen, nullptr) != ERROR_INSUFFICIENT_BUFFER)
+		return "";
+	std::vector<wchar_t> path(plen);
+	if (GetPackagePathByFullName(names[0], &plen, path.data()) != ERROR_SUCCESS)
+		return "";
+	return from_wide(path.data());
+}
+
+static void update_check(std::string family)
+{
+	std::string pkg = package_path(family);
+	std::string latest = pkg.empty() ? "" : read_small(pkg + "\\plugin\\version.txt");
+	if (latest.empty() || !version_newer(latest, ICU_PLUGIN_VERSION))
+		return;
+	{
+		std::lock_guard<std::mutex> g(update_lock);
+		update_version = latest;
+	}
+	blog(LOG_INFO, "[ICU.Live] la app trae una versión nueva del plugin: %s (cargada %s)", latest.c_str(),
+	     ICU_PLUGIN_VERSION);
 	std::string file = update_file();
 	obs_data_t *st = file.empty() ? nullptr : obs_data_create_from_json_file(file.c_str());
 	if (!st)
 		st = obs_data_create();
-	std::string latest = obs_data_get_string(st, "latest");
-	std::string url = obs_data_get_string(st, "url");
-	long long checked = obs_data_get_int(st, "checked_at");
-	long long now = (long long)time(nullptr);
-	if (latest.empty() || now - checked > 24 * 3600 || now < checked) {
-		update_wait(10); // que OBS termine de abrir antes de salir a internet
-		if (update_stop) {
-			obs_data_release(st);
-			return;
-		}
-		int status = 0, retry = 0;
-		std::string body = http_get(UPDATE_API, "", status, retry, &update_cancel);
-		obs_data_t *rel = status == 200 ? obs_data_create_from_json(body.c_str()) : nullptr;
-		if (rel) {
-			std::string tag = obs_data_get_string(rel, "tag_name");
-			if (!tag.empty() && !obs_data_get_bool(rel, "draft") && !obs_data_get_bool(rel, "prerelease")) {
-				latest = tag[0] == 'v' || tag[0] == 'V' ? tag.substr(1) : tag;
-				url = obs_data_get_string(rel, "html_url");
-				obs_data_set_string(st, "latest", latest.c_str());
-				obs_data_set_string(st, "url", url.c_str());
-				obs_data_set_int(st, "checked_at", now);
-			}
-			obs_data_release(rel);
-		} else {
-			blog(LOG_INFO, "[ICU.Live] no se pudo consultar la última versión (HTTP %d)", status);
+	// El cartel sale una sola vez por versión, cuando OBS ya terminó de abrir
+	if (latest != obs_data_get_string(st, "notified")) {
+		update_wait(15);
+		if (!update_stop) {
+			obs_data_set_string(st, "notified", latest.c_str());
+			if (!file.empty())
+				obs_data_save_json_safe(st, file.c_str(), "tmp", "bak");
+			std::wstring msg = to_wide("Hay una versión nueva del plugin ICU.Live: " + latest + " (tenés la " +
+						   ICU_PLUGIN_VERSION + ").\n\nPara instalarla, cerrá OBS y abrí la app ICU.Live "
+						   "para OBS: la copia sola.\n\n¿Abrir la app ahora?");
+			int r = MessageBoxW(nullptr, msg.c_str(), UPDATE_BOX_TITLE,
+					    MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+			if (r == IDYES && !update_stop)
+				open_companion_app();
 		}
 	}
-	if (url.rfind("https://github.com/SysProfile/icu-live-obs/", 0) != 0)
-		url = UPDATE_PAGE;
-	if (!latest.empty() && version_newer(latest, ICU_PLUGIN_VERSION)) {
-		{
-			std::lock_guard<std::mutex> g(update_lock);
-			update_version = latest;
-			update_url = url;
-		}
-		blog(LOG_INFO, "[ICU.Live] hay una versión nueva: %s (instalada %s)", latest.c_str(), ICU_PLUGIN_VERSION);
-		// El cartel sale una sola vez por versión
-		if (latest != obs_data_get_string(st, "notified")) {
-			update_wait(5);
-			if (!update_stop) {
-				obs_data_set_string(st, "notified", latest.c_str());
-				if (!file.empty())
-					obs_data_save_json_safe(st, file.c_str(), "tmp", "bak");
-				std::wstring msg = to_wide("Hay una versión nueva del plugin ICU.Live: " + latest + " (tenés la " +
-							   ICU_PLUGIN_VERSION + ").\n\n¿Abrir la página para descargarla?\n\n"
-							   "Para instalarla, cerrá OBS y abrí el instalador. El aviso sigue en "
-							   "las propiedades de las fuentes ICU.Live hasta que actualices.");
-				int r = MessageBoxW(nullptr, msg.c_str(), UPDATE_BOX_TITLE,
-						    MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
-				if (r == IDYES && !update_stop)
-					ShellExecuteW(nullptr, L"open", to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-			}
-		}
-	}
-	if (!file.empty())
-		obs_data_save_json_safe(st, file.c_str(), "tmp", "bak");
 	obs_data_release(st);
 }
 
-static bool update_download_clicked(obs_properties_t *, obs_property_t *, void *)
+static bool open_app_clicked(obs_properties_t *, obs_property_t *, void *)
 {
-	std::string url;
-	{
-		std::lock_guard<std::mutex> g(update_lock);
-		url = update_url.empty() ? UPDATE_PAGE : update_url;
-	}
-	ShellExecuteW(nullptr, L"open", to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	open_companion_app();
 	return false;
 }
 
-// Arriba de las propiedades: el aviso y el botón, mientras haya una versión más nueva
+// Arriba de las propiedades: el aviso y el botón, mientras la app traiga una versión más nueva
 static void update_properties(obs_properties_t *props)
 {
 	std::string v;
@@ -2586,10 +2643,11 @@ static void update_properties(obs_properties_t *props)
 	}
 	if (v.empty())
 		return;
-	std::string text = "Hay una versión nueva del plugin: " + v + " (tenés la " ICU_PLUGIN_VERSION ").";
+	std::string text = "Hay una versión nueva del plugin: " + v + " (tenés la " ICU_PLUGIN_VERSION
+			   "). Cerrá OBS y abrí la app ICU.Live para OBS para instalarla.";
 	obs_property_t *info = obs_properties_add_text(props, "update_info", text.c_str(), OBS_TEXT_INFO);
 	obs_property_text_set_info_type(info, OBS_TEXT_INFO_WARNING);
-	obs_properties_add_button(props, "update_download", "Descargar la versión nueva", update_download_clicked);
+	obs_properties_add_button(props, "update_open", "Abrir ICU.Live para OBS", open_app_clicked);
 }
 
 static obs_properties_t *icu_properties(void *p)
@@ -2600,23 +2658,36 @@ static obs_properties_t *icu_properties(void *p)
 	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
 	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
 	update_properties(props);
-	std::string key_info;
+	// La clave se elige de las que guardó la app ICU.Live para OBS (el plugin ya no la pide)
+	std::vector<AppKey> akeys = app_keys();
+	std::string cur_ref, cur_hint;
 	if (p) {
 		obs_data_t *cur = obs_source_get_settings(((IcuSource *)p)->source);
-		if (*obs_data_get_string(cur, "key_ref"))
-			key_info = std::string("Guardada (termina en «") + obs_data_get_string(cur, "key_hint") +
-				   "»). Para cambiarla, pegá otra.";
+		cur_ref = obs_data_get_string(cur, "key_ref");
+		cur_hint = obs_data_get_string(cur, "key_hint");
 		obs_data_release(cur);
 	}
-	// Sin «Mostrar»: la clave guardada no vuelve al campo (queda cifrada fuera de la colección), así que ese botón no
-	// tenía nada que mostrar. El campo queda vacío y solo sirve para pegar una clave nueva.
-	obs_property_t *keyp = obs_properties_add_text(props, "key", "Clave", OBS_TEXT_DEFAULT);
+	obs_property_t *keyp =
+		obs_properties_add_list(props, "key_id", "Clave", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	std::string first = !cur_ref.empty()     ? "La de antes (termina en «" + cur_hint + "»)"
+			    : akeys.size() == 1 ? "La única cargada (" + akeys[0].name + ")"
+			    : akeys.empty()     ? "Ninguna: cargala en la app ICU.Live para OBS"
+						: "Elegí una";
+	obs_property_list_add_string(keyp, first.c_str(), "");
+	for (auto &k : akeys) {
+		std::string label = (k.name.empty() ? std::string("Consulta") : k.name) + " · " + k.channel + " (…" + k.hint + ")";
+		obs_property_list_add_string(keyp, label.c_str(), k.id.c_str());
+	}
 	obs_property_set_long_description(
-		keyp, "La clave de la consulta. Se guarda cifrada para tu usuario de Windows, fuera de la colección de "
-		      "escenas: si compartís o exportás la colección, la clave no va con ella. Una vez guardada no se vuelve "
-		      "a mostrar: para cambiarla, pegá la nueva.");
-	if (!key_info.empty())
-		obs_properties_add_text(props, "key_info", key_info.c_str(), OBS_TEXT_INFO);
+		keyp, "Las claves de las consultas se cargan en la app ICU.Live para OBS (Microsoft Store): las valida y las "
+		      "guarda cifradas para tu usuario de Windows. Ninguna clave queda en la colección de escenas.");
+	if (akeys.empty()) {
+		obs_property_t *ki = obs_properties_add_text(
+			props, "key_info",
+			"Todavía no cargaste ninguna clave: abrí ICU.Live para OBS y agregá la de tu consulta.", OBS_TEXT_INFO);
+		obs_property_text_set_info_type(ki, OBS_TEXT_INFO_WARNING);
+	}
+	obs_properties_add_button(props, "key_app", "Administrar las claves", open_app_clicked);
 
 	obs_property_t *mode =
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -3001,6 +3072,13 @@ static uint32_t icu_height(void *p)
 
 MODULE_EXPORT bool obs_module_load(void)
 {
+	// Si la app que copió el plugin se desinstaló (MSIX no deja borrar la copia), el plugin no registra la fuente
+	std::string family = installer_family();
+	if (!family.empty() && package_path(family).empty()) {
+		blog(LOG_WARNING, "[ICU.Live] la app ICU.Live para OBS ya no está instalada: el plugin no se carga (%s)",
+		     plugin_dir().c_str());
+		return true;
+	}
 	obs_source_info info = {};
 	info.id = "icu_live_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
@@ -3027,7 +3105,8 @@ MODULE_EXPORT bool obs_module_load(void)
 	obs_leave_graphics();
 	blog(LOG_INFO, "[ICU.Live] plugin cargado (versión %s)", ICU_PLUGIN_VERSION);
 	update_stop = false;
-	update_thread = std::thread(update_check);
+	if (!family.empty())
+		update_thread = std::thread(update_check, family);
 	return true;
 }
 
@@ -3035,8 +3114,6 @@ MODULE_EXPORT void obs_module_unload(void)
 {
 	// El aviso de versión: se corta la consulta y, si el cartel quedó abierto, se cierra antes de esperar al hilo
 	update_stop = true;
-	if (HINTERNET h = update_cancel.exchange(nullptr))
-		WinHttpCloseHandle(h);
 	if (HWND box = FindWindowW(L"#32770", UPDATE_BOX_TITLE))
 		PostMessageW(box, WM_COMMAND, IDNO, 0);
 	if (update_thread.joinable())
