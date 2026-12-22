@@ -47,7 +47,7 @@
 OBS_DECLARE_MODULE()
 
 // Versión del plugin: igual que la de la app ICU.Live para OBS (app/IcuLiveObs.csproj), que lo trae adentro
-#define ICU_PLUGIN_VERSION "1.5.0"
+#define ICU_PLUGIN_VERSION "1.5.3"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -348,6 +348,34 @@ static std::vector<AppKey> app_keys()
 	return out;
 }
 
+// Huella del archivo de claves: cambia cuando la app agrega, cambia o quita una
+static size_t app_keys_stamp()
+{
+	std::string path = programdata_dir() + "\\ICU.Live\\obs\\keys-" + user_sid() + ".json";
+	char *txt = os_quick_read_utf8_file(path.c_str());
+	size_t h = std::hash<std::string>()(txt ? txt : "");
+	bfree(txt);
+	return h;
+}
+
+// Claves que la API contestó que no existen (401): la consulta se borró o se le generó otra clave. Valen por un minuto,
+// así un error pasajero del servidor no deja la placa sin datos hasta reabrir OBS.
+static std::mutex rejected_lock;
+static std::map<std::string, uint64_t> rejected_keys;
+
+static void reject_key(const std::string &key)
+{
+	std::lock_guard<std::mutex> g(rejected_lock);
+	rejected_keys[key] = os_gettime_ns();
+}
+
+static bool key_rejected(const std::string &key)
+{
+	std::lock_guard<std::mutex> g(rejected_lock);
+	auto it = rejected_keys.find(key);
+	return it != rejected_keys.end() && os_gettime_ns() - it->second < 60000000000ULL;
+}
+
 static std::string app_key(const std::string &id)
 {
 	for (auto &k : app_keys())
@@ -359,6 +387,7 @@ static std::string app_key(const std::string &id)
 // Abre la app (protocolo icu-live-obs:, lo registra el paquete); sin la app, la página de ICU.Live
 static void open_companion_app()
 {
+	AllowSetForegroundWindow(ASFW_ANY); // si la app ya está abierta, que pueda venir al frente
 	if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"icu-live-obs:", nullptr, nullptr, SW_SHOWNORMAL) <= 32)
 		ShellExecuteW(nullptr, L"open", L"https://icu.live/", nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -456,8 +485,11 @@ static void fetch_shared(const std::string &base, const std::string &key, const 
 	}
 	if (code == 200)
 		e->err = ep + ": respuesta no válida";
-	else if (code == 401)
+	else if (code == 401) {
 		e->err = "La clave no es válida";
+		if (!is_view)
+			reject_key(key);
+	}
 	else if (code == 404 && is_view)
 		e->err = "La vista no existe o está deshabilitada";
 	else if (code == 403)
@@ -1504,6 +1536,10 @@ struct IcuSource {
 	std::atomic<HINTERNET> cancel{nullptr};
 	std::string base, key;
 	std::set<std::string> endpoints;
+	// Sin clave usable: cada 3 s se mira si la app ya cargó una, para que la placa arranque sola
+	std::atomic<bool> needs_key{false};
+	std::atomic<size_t> keys_seen{0};
+	float key_wait = 0, key_retry = 0;
 	int interval_s = 3, hide_after_s = 60;
 	uint64_t config_version = 0;
 	uint64_t data_gen = 0; // sube cuando llega algo por WebSocket
@@ -2061,25 +2097,43 @@ void IcuSource::apply(obs_data_t *settings)
 		}
 		sync_group_hotkeys(this, groups);
 	}
-	// La clave: la elegida de la app (key_id); si no hay, la de antes (key_ref); si no, la única cargada en la app
-	bool key_ok = true, key_store_failed = false, key_gone = false;
+	// La clave: la elegida (key_id, cuando hay más de un canal); si no, la de antes (key_ref); si no, la única de la app
 	std::string key_id = obs_data_get_string(settings, "key_id");
 	std::string ref = obs_data_get_string(settings, "key_ref");
 	std::string k;
+	size_t n_keys = 0;
+	bool key_gone = false, k_dead = false;
 	if (is_view) {
 		k = vid.empty() ? "" : "view:" + vid;
-	} else if (!key_id.empty()) {
-		k = app_key(key_id);
-		key_gone = k.empty();
-	} else if (!ref.empty()) {
-		k = load_key(ref);
 	} else {
+		keys_seen = app_keys_stamp();
 		std::vector<AppKey> all = app_keys();
-		if (all.size() == 1)
-			k = decrypt_b64(all[0].enc);
+		n_keys = all.size();
+		auto usable = [&](const std::string &c) {
+			bool dead = !c.empty() && key_rejected(c);
+			k_dead |= dead;
+			return dead ? std::string() : c;
+		};
+		if (!key_id.empty()) {
+			std::string c = app_key(key_id);
+			key_gone = c.empty();
+			k = usable(c);
+		} else {
+			if (!ref.empty())
+				k = usable(load_key(ref));
+			if (k.empty() && n_keys == 1) {
+				k = usable(decrypt_b64(all[0].enc));
+				// Queda anotada: si después se agrega otro canal, esta fuente sigue con el suyo
+				if (!k.empty()) {
+					obs_data_set_string(settings, "key_id", all[0].id.c_str());
+					obs_data_set_string(settings, "key_ref", "");
+					obs_data_set_string(settings, "key_hint", "");
+				}
+			}
+		}
 	}
-	bool k_missing_here = !is_view && key_id.empty() && !ref.empty() && k.empty();
-	bool k_none = !is_view && k.empty() && !key_gone && !k_missing_here;
+	bool k_none = !is_view && k.empty();
+	needs_key = k_none;
 	std::string b_check = obs_data_get_string(settings, "base_url");
 	bool base_ok = base_allowed(b_check);
 	if (!base_ok)
@@ -2109,18 +2163,16 @@ void IcuSource::apply(obs_data_t *settings)
 	{
 		std::lock_guard<std::mutex> g(lock);
 		fade_s = clampf((double)obs_data_get_int(settings, "fade_ms"), 0, 5000) / 1000.0f;
-		if (!key_ok)
-			layout_error = "La clave tiene caracteres no válidos";
-		else if (key_store_failed)
-			layout_error = "No se pudo guardar la clave cifrada: pegala de nuevo";
-		else if (!base_ok)
+		if (!base_ok)
 			layout_error = "La dirección de la API tiene que ser https://cdn.icu.live/… (por ejemplo https://cdn.icu.live/v1/)";
+		else if (k_dead && k_none)
+			layout_error = "ICU.Live ya no reconoce la clave (se borró o se generó otra): cargá la nueva en la app ICU.Live para OBS";
+		else if (k_none && n_keys == 0)
+			layout_error = "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave";
 		else if (key_gone)
-			layout_error = "La clave elegida ya no está en la app ICU.Live para OBS: elegí otra en las propiedades";
-		else if (k_missing_here)
-			layout_error = "La clave guardada no se puede leer en esta PC o con este usuario: elegí una de la app ICU.Live para OBS";
+			layout_error = "El canal elegido ya no está en la app ICU.Live para OBS: elegí otro en las propiedades";
 		else if (k_none)
-			layout_error = "Elegí la clave en las propiedades (se cargan en la app ICU.Live para OBS)";
+			layout_error = "Elegí el canal en las propiedades";
 		else if (is_view && vid.empty())
 			layout_error = "Pegá el enlace de la vista (Vistas para superponer > Copiar enlace)";
 	}
@@ -2627,6 +2679,27 @@ static void update_check(std::string family)
 	obs_data_release(st);
 }
 
+static void source_tick(void *data, float seconds)
+{
+	IcuSource *s = (IcuSource *)data;
+	s->key_wait += seconds;
+	s->key_retry += seconds;
+	if (s->key_wait < 3)
+		return;
+	s->key_wait = 0;
+	bool refresh;
+	if (s->needs_key) {
+		refresh = app_keys_stamp() != s->keys_seen || s->key_retry >= 60;
+	} else {
+		std::lock_guard<std::mutex> g(s->wlock);
+		refresh = key_rejected(s->key);
+	}
+	if (refresh) {
+		s->key_retry = 0;
+		obs_source_update(s->source, nullptr);
+	}
+}
+
 static bool open_app_clicked(obs_properties_t *, obs_property_t *, void *)
 {
 	open_companion_app();
@@ -2658,36 +2731,56 @@ static obs_properties_t *icu_properties(void *p)
 	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
 	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
 	update_properties(props);
-	// La clave se elige de las que guardó la app ICU.Live para OBS (el plugin ya no la pide)
+	// El canal sale de la clave cargada en la app ICU.Live para OBS. Con una sola no se muestra nada: no hay qué elegir
+	// (Sergio, 21/12/2026). La lista aparece con más de un canal, y sin ninguno, el aviso y el botón que abre la app.
 	std::vector<AppKey> akeys = app_keys();
-	std::string cur_ref, cur_hint;
+	std::string cur_id, cur_ref, cur_hint;
 	if (p) {
 		obs_data_t *cur = obs_source_get_settings(((IcuSource *)p)->source);
+		cur_id = obs_data_get_string(cur, "key_id");
 		cur_ref = obs_data_get_string(cur, "key_ref");
 		cur_hint = obs_data_get_string(cur, "key_hint");
 		obs_data_release(cur);
 	}
-	obs_property_t *keyp =
-		obs_properties_add_list(props, "key_id", "Clave", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	std::string first = !cur_ref.empty()     ? "La de antes (termina en «" + cur_hint + "»)"
-			    : akeys.size() == 1 ? "La única cargada (" + akeys[0].name + ")"
-			    : akeys.empty()     ? "Ninguna: cargala en la app ICU.Live para OBS"
-						: "Elegí una";
-	obs_property_list_add_string(keyp, first.c_str(), "");
-	for (auto &k : akeys) {
-		std::string label = (k.name.empty() ? std::string("Consulta") : k.name) + " · " + k.channel + " (…" + k.hint + ")";
-		obs_property_list_add_string(keyp, label.c_str(), k.id.c_str());
-	}
-	obs_property_set_long_description(
-		keyp, "Las claves de las consultas se cargan en la app ICU.Live para OBS (Microsoft Store): las valida y las "
-		      "guarda cifradas para tu usuario de Windows. Ninguna clave queda en la colección de escenas.");
-	if (akeys.empty()) {
+	std::string legacy_key = cur_ref.empty() ? "" : load_key(cur_ref);
+	bool dead = !legacy_key.empty() && key_rejected(legacy_key);
+	bool legacy = !legacy_key.empty() && !dead;
+	bool app_dead = false;
+	for (auto &k : akeys)
+		if ((akeys.size() == 1 || k.id == cur_id) && key_rejected(decrypt_b64(k.enc)))
+			app_dead = true;
+	bool gone = !cur_id.empty();
+	for (auto &k : akeys)
+		if (k.id == cur_id)
+			gone = false;
+	if ((akeys.empty() && !legacy) || app_dead) {
 		obs_property_t *ki = obs_properties_add_text(
 			props, "key_info",
-			"Todavía no cargaste ninguna clave: abrí ICU.Live para OBS y agregá la de tu consulta.", OBS_TEXT_INFO);
+			dead || app_dead ? "ICU.Live ya no reconoce la clave (se borró la consulta o se generó otra). Cargá la nueva en "
+					   "la app ICU.Live para OBS y la placa vuelve sola."
+					 : "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave. La placa arranca sola.",
+			OBS_TEXT_INFO);
 		obs_property_text_set_info_type(ki, OBS_TEXT_INFO_WARNING);
+		obs_properties_add_button(props, "key_app", "Abrir ICU.Live para OBS", open_app_clicked);
 	}
-	obs_properties_add_button(props, "key_app", "Administrar las claves", open_app_clicked);
+	if (akeys.size() + (legacy ? 1 : 0) > 1 || (gone && !akeys.empty())) {
+		obs_property_t *keyp =
+			obs_properties_add_list(props, "key_id", "Canal", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		std::string first = legacy ? "El que ya usaba esta fuente (clave …" + cur_hint + ")" : "Elegí un canal";
+		obs_property_list_add_string(keyp, first.c_str(), "");
+		for (auto &k : akeys) {
+			// El nombre de la consulta solo si hace falta para distinguir dos claves del mismo canal
+			int same = 0;
+			for (auto &o : akeys)
+				same += o.channel == k.channel;
+			std::string label = k.channel.empty() ? k.name : k.channel;
+			if (same > 1 && !k.channel.empty())
+				label += " · " + (k.name.empty() ? "…" + k.hint : k.name);
+			obs_property_list_add_string(keyp, label.c_str(), k.id.c_str());
+		}
+		obs_property_set_long_description(
+			keyp, "De qué canal son los datos de esta fuente. Los canales se agregan y se quitan en la app ICU.Live para OBS.");
+	}
 
 	obs_property_t *mode =
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -3090,6 +3183,7 @@ MODULE_EXPORT bool obs_module_load(void)
 	info.update = icu_update;
 	info.get_defaults = icu_defaults;
 	info.get_properties = icu_properties;
+	info.video_tick = source_tick;
 	info.video_render = icu_render;
 	info.get_width = icu_width;
 	info.get_height = icu_height;

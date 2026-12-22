@@ -89,7 +89,7 @@ public sealed class MainForm : Form
         btnRemoveKey.Click += (_, _) => RemoveSelectedKey();
         var keysHint = new Label
         {
-            Text = "En OBS, cada fuente ICU.Live elige una de estas claves.",
+            Text = "Con una sola, OBS la usa directamente. Con más, elegís el canal.",
             ForeColor = Muted, AutoSize = true, Location = new Point(16, 156),
         };
         pKeys.Controls.AddRange([lstKeys, btnRemoveKey, keysHint]);
@@ -126,7 +126,7 @@ public sealed class MainForm : Form
             LoadKeys();
             RefreshState();
             // Si la Store actualizó la app, la copia en OBS quedó vieja: se pone al día al abrir
-            if (keys.Count > 0 && PluginInstaller.NeedsCopy) TryInstall(false);
+            if (PluginInstaller.NeedsCopy && (keys.Count > 0 || PluginInstaller.InstalledVersion != "")) TryInstall(false);
             if (keys.Count == 0) txtKey.Focus();
         };
     }
@@ -210,7 +210,7 @@ public sealed class MainForm : Form
             lblPlugin.Text = $"Plugin: instalado, versión {inst}";
             lblPlugin.ForeColor = Accent;
         }
-        btnInstall.Visible = keys.Count > 0 && PluginInstaller.NeedsCopy;
+        btnInstall.Visible = PluginInstaller.NeedsCopy && (keys.Count > 0 || inst != "");
     }
 
     private async Task AddKeyAsync()
@@ -233,8 +233,9 @@ public sealed class MainForm : Form
             txtKey.Focus();
             return;
         }
-        // La misma clave cargada otra vez actualiza su nombre y canal en lugar de duplicarse
-        var existing = keys.FirstOrDefault(k => KeyStore.Unprotect(k.Enc) == key);
+        // La misma clave, o la nueva de una consulta ya cargada, reemplaza a la anterior: las fuentes de OBS siguen andando
+        var existing = keys.FirstOrDefault(k => KeyStore.Unprotect(k.Enc) == key)
+                       ?? keys.FirstOrDefault(k => k.Name == r.Name && k.Channel == r.Channel && k.Handle == r.Handle);
         var entry = existing ?? new SavedKey { Id = KeyStore.NewId() };
         entry.Name = r.Name;
         entry.Channel = r.Channel;
@@ -253,7 +254,7 @@ public sealed class MainForm : Form
         }
         txtKey.Clear();
         LoadKeys();
-        ShowMsg(existing == null ? $"Clave agregada: {r.Name} ({r.Channel})." : $"La clave ya estaba: se actualizaron sus datos ({r.Channel}).", Accent);
+        ShowMsg(existing == null ? $"Clave agregada: {r.Name} ({r.Channel})." : $"Clave actualizada: {r.Name} ({r.Channel}).", Accent);
         if (PluginInstaller.NeedsCopy) TryInstall(true);
         RefreshState();
     }
