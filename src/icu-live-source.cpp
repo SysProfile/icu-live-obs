@@ -35,6 +35,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
+#include <array>
 #include <map>
 #include <random>
 #include <memory>
@@ -47,7 +48,7 @@
 OBS_DECLARE_MODULE()
 
 // Versión del plugin: igual que la de la app ICU.Live para OBS (app/IcuLiveObs.csproj), que lo trae adentro
-#define ICU_PLUGIN_VERSION "1.6.0"
+#define ICU_PLUGIN_VERSION "1.7.0"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -965,33 +966,108 @@ static void collect_endpoints(const std::string &s, std::set<std::string> &eps)
 
 // Datos frecuentes para el elemento suelto: {parte.campo}, nombre que se ve
 static const char *SINGLE_FIELDS[][2] = {
+	// Los que no llevan llaves no son un texto: cambian el elemento (ver chat_list_layout y block_layout)
+	{"chat_list", "Chat: Listado"},
+	{"block_top_chatters", "Chat: Los que más comentan (listado)"},
+	{"block_chat_watch", "Chat: Búsqueda (listado)"},
+	{"block_chat_meter", "Chat: Medidor (barra)"},
+	{"block_mood", "Chat: Ánimo (barras)"},
+	{"block_poll", "Encuesta: En curso (barras)"},
+	{"block_poll_last", "Encuesta: Última, con ganador (barras)"},
+	{"block_goal", "Meta: Barra de avance"},
+	{"block_featured", "Destacado: Mensaje con foto"},
+	{"block_super_chat", "Super Chat: Último (cartel)"},
+	{"block_raffle", "Sorteo: Participantes y ganadores"},
+	{"block_likes", "Ronda de likes: Contador"},
+	{"block_moment", "Segmento: Zócalo"},
+	{"block_schedule", "Programación: Ahora y después"},
+	{"block_ranking", "Ranking: Listado"},
+	{"{channel.channel}", "Canal: nombre"},
 	{"{channel.viewers:n}", "Canal: espectadores"},
 	{"{channel.likes:n}", "Canal: me gusta"},
-	{"{channel.rank_position}", "Canal: puesto"},
+	{"{channel.likes_per_hour:n}", "Canal: me gusta por hora"},
+	{"{channel.subscribers:n}", "Canal: suscriptores"},
+	{"{channel.chat_per_min:n}", "Canal: mensajes por minuto"},
 	{"{channel.program}", "Canal: programa"},
+	{"{channel.title}", "Canal: título de la transmisión"},
 	{"{channel.status_text}", "Canal: estado (En vivo…)"},
-	{"chat_list", "Chat: Listado"}, // no es un texto: cambia el elemento (ver chat_list_layout)
+	{"{channel.program_peak:n}", "Canal: pico del programa"},
+	{"{channel.program_avg:n}", "Canal: promedio del programa"},
+	{"{channel.day_peak:n}", "Canal: pico del día"},
+	{"{channel.day_avg:n}", "Canal: promedio del día"},
+	{"{channel.trend_delta_5m:n}", "Canal: diferencia con hace 5 minutos"},
+	{"{channel.trend_delta_10m:n}", "Canal: diferencia con hace 10 minutos"},
+	{"{channel.rank_position}", "Canal: puesto"},
+	{"{channel.rank_channels}", "Canal: canales en el ranking"},
+	{"{channel.rank_share} %", "Canal: share"},
 	{"{chat.messages_1_author}", "Chat: autor del último mensaje"},
 	{"{chat.messages_1_text}", "Chat: último mensaje"},
+	{"{chat.messages_1_time}", "Chat: hora del último mensaje"},
+	{"{tools.chat_meter_msgs_min:n}", "Chat: mensajes por minuto (medidor)"},
+	{"{tools.chat_meter_msgs_10min_avg:n}", "Chat: promedio de 10 minutos (medidor)"},
+	{"{tools.chat_watch_leader_text}", "Búsqueda en el chat: la que va primera"},
+	{"{tools.chat_watch_leader_votes:n}", "Búsqueda en el chat: votos de la primera"},
+	{"{tools.chat_watch_users:n}", "Búsqueda en el chat: participantes"},
 	{"{polls.poll_question}", "Encuesta: pregunta"},
 	{"{polls.poll_votes:n}", "Encuesta: votos"},
+	{"{polls.poll_status_text}", "Encuesta: estado (Abierta…)"},
+	{"{polls.poll_last_question}", "Última encuesta: pregunta"},
+	{"{polls.poll_last_winner_text}", "Última encuesta: opción ganadora"},
+	{"{polls.poll_last_winner_pct} %", "Última encuesta: porcentaje de la ganadora"},
+	{"{polls.poll_last_votes:n}", "Última encuesta: votos"},
 	{"{tools.goal_label}", "Meta: nombre"},
+	{"{tools.goal_metric_text}", "Meta: qué se mide"},
 	{"{tools.goal_current:n}", "Meta: valor actual"},
 	{"{tools.goal_target:n}", "Meta: objetivo"},
-	{"{tools.goal_pct}", "Meta: porcentaje"},
+	{"{tools.goal_remaining:n}", "Meta: cuánto falta"},
+	{"{tools.goal_pct} %", "Meta: porcentaje"},
 	{"{tools.featured_author}", "Destacado: autor"},
 	{"{tools.featured_text}", "Destacado: mensaje"},
+	{"{tools.featured_amount}", "Destacado: monto"},
+	{"{tools.super_chats_last_author}", "Super Chat: autor del último"},
+	{"{tools.super_chats_last_amount:n} {tools.super_chats_last_currency}", "Super Chat: monto del último"},
+	{"{tools.super_chats_last_text}", "Super Chat: mensaje del último"},
+	{"{tools.super_chats_count_today:n}", "Super Chat: cantidad de hoy"},
+	{"{tools.raffle_term}", "Sorteo: palabra"},
+	{"{tools.raffle_participants:n}", "Sorteo: participantes"},
 	{"{tools.raffle_winners_1_name}", "Sorteo: ganador"},
+	{"{tools.raffle_winners_2_name}", "Sorteo: segundo ganador"},
+	{"{tools.raffle_winners_3_name}", "Sorteo: tercer ganador"},
+	{"{tools.likes_counter_question}", "Ronda de likes: pregunta"},
 	{"+{tools.likes_counter_plus:n}", "Ronda de likes: likes sumados"},
+	{"{tools.likes_counter_status_text}", "Ronda de likes: estado"},
 	{"{tools.moment_label}", "Segmento: nombre"},
-	{"{tools.chat_meter_msgs_min:n}", "Chat: mensajes por minuto"},
-	{"{polls.poll_last_winner_text}", "Encuesta: ganó (la última)"},
-	{"{ranking.mine_position}", "Ranking: nuestro puesto"},
-	{"{ranking.channels_1_channel}", "Ranking: el primero"},
+	{"{tools.moment_since}", "Segmento: desde qué hora"},
+	{"{tools.moment_avg:n}", "Segmento: promedio de espectadores"},
+	{"{tools.moment_peak:n}", "Segmento: pico de espectadores"},
+	{"{tools.alerts_last_type_text}", "Alerta: la última"},
+	{"{schedule.current_program}", "Programación: programa actual"},
+	{"{schedule.current_start}", "Programación: inicio del actual"},
+	{"{schedule.current_end}", "Programación: fin del actual"},
+	{"{schedule.current_minutes_left}", "Programación: minutos que le quedan"},
+	{"{schedule.next_program}", "Programación: próximo programa"},
+	{"{schedule.next_start}", "Programación: inicio del próximo"},
+	{"{participation.unique_chatters:n}", "Participación: usuarios que comentan"},
+	{"{participation.messages_per_min}", "Participación: mensajes por minuto"},
+	{"{participation.messages_per_1000_viewers}", "Participación: mensajes cada 1.000 espectadores"},
+	{"{participation.messages_today:n}", "Participación: mensajes de hoy"},
+	{"{participation.top_chatters_1_author}", "Participación: el que más comenta"},
+	{"{participation.top_super_chatters_1_author}", "Participación: el que más Super Chats mandó"},
+	{"{participation.new_members_today:n}", "Participación: miembros nuevos de hoy"},
+	{"{participation.gifted_memberships_today:n}", "Participación: membresías regaladas hoy"},
 	{"{participation.mood_positive_pct} %", "Ánimo del chat: positivo"},
 	{"{participation.mood_negative_pct} %", "Ánimo del chat: negativo"},
 	{"{participation.mood_neutral_pct} %", "Ánimo del chat: neutro"},
 	{"{participation.mood_undefined_pct} %", "Ánimo del chat: indefinido"},
+	{"{ranking.mine_position}", "Ranking: nuestro puesto"},
+	{"{ranking.mine_share} %", "Ranking: nuestro share"},
+	{"{ranking.channels_1_channel}", "Ranking: el primero"},
+	{"{ranking.mine_above_channel}", "Ranking: el de arriba"},
+	{"{ranking.mine_above_difference:n}", "Ranking: diferencia con el de arriba"},
+	{"{ranking.mine_below_channel}", "Ranking: el de abajo"},
+	{"{ranking.mine_below_difference:n}", "Ranking: diferencia con el de abajo"},
+	{"{ranking.live_channels:n}", "Ranking: canales en vivo"},
+	{"{ranking.live_viewers:n}", "Ranking: espectadores de todos"},
 };
 
 static std::string hex_argb(uint32_t abgr)
@@ -1007,6 +1083,13 @@ static bool is_chat_list(obs_data_t *settings)
 {
 	return strcmp(obs_data_get_string(settings, "mode"), "single") == 0 &&
 	       strcmp(obs_data_get_string(settings, "single_field"), "chat_list") == 0;
+}
+
+// Elemento suelto gráfico: el listado del chat o uno de los bloques (encuesta, meta, ranking…)
+static bool is_block(obs_data_t *settings)
+{
+	return is_chat_list(settings) || (strcmp(obs_data_get_string(settings, "mode"), "single") == 0 &&
+					  strncmp(obs_data_get_string(settings, "single_field"), "block_", 6) == 0);
 }
 
 // Elemento suelto «Chat: Listado» (Sergio, 21/12/2026): los últimos mensajes que entren en el ancho y el alto elegidos,
@@ -1066,11 +1149,259 @@ static std::string chat_list_layout(obs_data_t *settings)
 	return json;
 }
 
+// Bloques del elemento suelto (Sergio, 21/12/2026: «fijate qué otros elementos sueltos faltan»): los mismos que las vistas
+// de la web, estirables como el listado del chat. La letra es siempre la elegida; con más alto entran más renglones.
+struct BlockBuilder {
+	obs_data_array_t *arr = obs_data_array_create();
+	std::string face, color, accent;
+	int size = 28;
+	bool bold = false, shadow = false;
+
+	obs_data_t *add(const char *type, int x, int y, int w, int h, const std::string &argb, const std::string &sif)
+	{
+		obs_data_t *o = obs_data_create();
+		obs_data_set_string(o, "type", type);
+		obs_data_set_int(o, "x", x);
+		obs_data_set_int(o, "y", y);
+		obs_data_set_int(o, "w", w < 1 ? 1 : w);
+		obs_data_set_int(o, "h", h < 1 ? 1 : h);
+		obs_data_set_string(o, "color", argb.c_str());
+		obs_data_set_string(o, "show_if", sif.c_str());
+		obs_data_array_push_back(arr, o);
+		obs_data_release(o); // queda en la lista
+		return o;
+	}
+	void rect(int x, int y, int w, int h, const std::string &argb, const std::string &fill = "", const std::string &sif = "")
+	{
+		obs_data_t *o = add("rect", x, y, w, h, argb, sif);
+		if (!fill.empty())
+			obs_data_set_string(o, "fill", fill.c_str());
+	}
+	void text(int x, int y, int w, int h, const std::string &txt, float scale = 1, const char *align = "left",
+		  bool strong = false, bool use_accent = false, const std::string &sif = "", bool wrap = false)
+	{
+		obs_data_t *o = add("text", x, y, w, h, use_accent ? accent : color, sif);
+		obs_data_set_string(o, "text", txt.c_str());
+		obs_data_set_string(o, "font", face.c_str());
+		obs_data_set_int(o, "size", (int)(size * scale + 0.5f));
+		obs_data_set_bool(o, "bold", bold || strong);
+		obs_data_set_bool(o, "shadow", shadow);
+		obs_data_set_bool(o, "wrap", wrap);
+		obs_data_set_string(o, "align", align);
+		obs_data_set_string(o, "valign", wrap ? "top" : "center");
+	}
+	// Renglón con barra detrás: rótulo a la izquierda y valor a la derecha
+	void bar(int x, int y, int w, int h, const std::string &label, const std::string &value, const std::string &fill,
+		 const std::string &sif)
+	{
+		int in = size * 2 / 5;
+		rect(x, y, w, h, "#33FFFFFF", "", sif);
+		rect(x, y, w, h, "#80" + accent.substr(3), fill, sif);
+		text(x + in, y, w * 7 / 10 - in, h, label, 1, "left", false, false, sif);
+		text(x + w * 7 / 10, y, w * 3 / 10 - in, h, value, 1, "right", true, false, sif);
+	}
+};
+
+static std::string block_layout(obs_data_t *settings)
+{
+	std::string kind = obs_data_get_string(settings, "single_field") + 6;
+	int w = (int)obs_data_get_int(settings, "single_w"), h = (int)obs_data_get_int(settings, "single_h");
+	w = w < 1 ? 1 : (w > 7680 ? 7680 : w);
+	h = h < 1 ? 1 : (h > 4320 ? 4320 : h);
+	int pad = (int)obs_data_get_int(settings, "single_pad");
+	if (pad * 2 >= w || pad * 2 >= h)
+		pad = 0;
+	BlockBuilder b;
+	obs_data_t *font = obs_data_get_obj(settings, "single_font");
+	b.face = font ? obs_data_get_string(font, "face") : "";
+	if (b.face.empty())
+		b.face = "Segoe UI";
+	int size = font ? (int)obs_data_get_int(font, "size") : 0;
+	b.size = size > 0 ? size : 28;
+	b.bold = font && (obs_data_get_int(font, "flags") & 1);
+	obs_data_release(font);
+	b.color = hex_argb((uint32_t)obs_data_get_int(settings, "single_color"));
+	b.accent = hex_argb((uint32_t)obs_data_get_int(settings, "chat_author_color") | 0xFF000000);
+	int opacity = (int)obs_data_get_int(settings, "chat_bg_opacity");
+	opacity = opacity < 0 ? 0 : (opacity > 100 ? 100 : opacity);
+	b.shadow = opacity == 0;
+	if (opacity > 0) {
+		uint32_t c = (uint32_t)obs_data_get_int(settings, "chat_bg_color") & 0x00FFFFFF;
+		b.rect(0, 0, w, h, hex_argb(c | ((uint32_t)(opacity * 255 / 100) << 24)));
+	}
+	const int x = pad, iw = w - pad * 2, bottom = h - pad;
+	const int line = b.size * 14 / 10, row = b.size * 16 / 10, gap = b.size * 3 / 10 < 1 ? 1 : b.size * 3 / 10;
+	int y = pad;
+	std::string sif;
+	// Cuántos renglones enteros entran en lo que queda de alto
+	auto rows = [&](int step, int most) {
+		int n = (bottom - y + gap) / step;
+		return n < 1 ? 1 : (n > most ? most : n);
+	};
+	if (kind == "poll" || kind == "poll_last") {
+		std::string p = kind == "poll" ? "polls.poll_" : "polls.poll_last_";
+		sif = p + "active";
+		b.text(x, y, iw, line * 2, "{" + p + "question}", 1, "left", true, false, "", true);
+		y += line * 2 + gap;
+		int foot = kind == "poll" ? line : line + gap;
+		int n = (bottom - foot - y) / (row + gap);
+		n = n < 1 ? 1 : (n > 4 ? 4 : n);
+		for (int i = 1; i <= n; i++, y += row + gap) {
+			std::string o = p + "options_" + std::to_string(i) + "_";
+			b.bar(x, y, iw, row, "{" + o + "text}", "{" + o + "pct} %", o + "pct", o + "active");
+		}
+		if (kind == "poll")
+			b.text(x, y, iw, line, "{polls.poll_votes:n} votos", 0.8f);
+		else
+			b.text(x, y, iw, line, "Ganó: {polls.poll_last_winner_text} ({polls.poll_last_winner_pct} %)", 1, "left",
+			       true, true);
+	} else if (kind == "goal") {
+		sif = "tools.goal_active";
+		b.text(x, y, iw, line, "{tools.goal_label}", 1, "left", true, false, "tools.goal_label");
+		b.text(x, y, iw, line, "{tools.goal_metric_text}", 1, "left", true, false, "!tools.goal_label");
+		y += line + gap;
+		int bh = bottom - y - line - gap;
+		if (bh < row)
+			bh = row;
+		b.rect(x, y, iw, bh, "#33FFFFFF");
+		b.rect(x, y, iw, bh, b.accent, "tools.goal_pct");
+		y += bh + gap;
+		b.text(x, y, iw * 7 / 10, line, "{tools.goal_current:n} de {tools.goal_target:n}");
+		b.text(x + iw * 7 / 10, y, iw * 3 / 10, line, "{tools.goal_pct} %", 1, "right", true);
+	} else if (kind == "featured") {
+		sif = "tools.featured_active";
+		int side = b.size * 5 / 2;
+		if (side > iw / 3)
+			side = iw / 3;
+		obs_data_t *im = b.add("image", x, y, side, side, "#FFFFFFFF", "tools.featured_photo");
+		obs_data_set_string(im, "src", "{tools.featured_photo}");
+		obs_data_set_bool(im, "round", true);
+		int tx = x + side + gap * 2, tw = iw - side - gap * 2;
+		b.text(tx, y, tw * 7 / 10, line, "{tools.featured_author}", 1, "left", true, true);
+		b.text(tx + tw * 7 / 10, y, tw * 3 / 10, line, "{tools.featured_amount}", 1, "right", true);
+		y += line;
+		b.text(tx, y, tw, bottom - y, "{tools.featured_text}", 1, "left", false, false, "", true);
+	} else if (kind == "super_chat") {
+		sif = "tools.super_chats_last_active";
+		b.text(x, y, iw * 6 / 10, line, "{tools.super_chats_last_author}", 1, "left", true, true);
+		b.text(x + iw * 6 / 10, y, iw * 4 / 10, line, "{tools.super_chats_last_amount:n} {tools.super_chats_last_currency}", 1,
+		       "right", true);
+		y += line;
+		b.text(x, y, iw, bottom - y, "{tools.super_chats_last_text}", 1, "left", false, false, "", true);
+	} else if (kind == "raffle") {
+		sif = "tools.raffle_active";
+		b.text(x, y, iw, line, "Sorteo «{tools.raffle_term}»", 1, "left", true, true);
+		y += line;
+		b.text(x, y, iw, line, "{tools.raffle_participants:n} participantes", 0.8f);
+		y += line + gap;
+		for (int i = 1, n = rows(row, 5); i <= n; i++, y += row) {
+			std::string g = "tools.raffle_winners_" + std::to_string(i) + "_";
+			b.text(x, y, iw, row, "🏆 {" + g + "name}", 1.1f, "left", true, false, g + "active");
+		}
+	} else if (kind == "likes") {
+		sif = "tools.likes_counter_active";
+		b.text(x, y, iw, line, "{tools.likes_counter_question}", 1, "left", false, false, "tools.likes_counter_question");
+		y += line;
+		b.text(x, y, iw, bottom - y - line, "+{tools.likes_counter_plus:n} likes", 2, "left", true, true);
+		b.text(x, bottom - line, iw, line, "{tools.likes_counter_status_text}", 0.8f);
+	} else if (kind == "moment") {
+		sif = "tools.moment_active";
+		int side = b.size / 4 < 3 ? 3 : b.size / 4;
+		b.rect(0, 0, side, h, b.accent);
+		b.text(x + side, y, iw - side, bottom - y - line, "{tools.moment_label}", 1.3f, "left", true);
+		b.text(x + side, bottom - line, iw - side, line, "Desde las {tools.moment_since}", 0.8f);
+	} else if (kind == "chat_meter") {
+		sif = "tools.chat_meter_active";
+		b.text(x, y, iw, line, "{tools.chat_meter_msgs_min:n} mensajes por minuto", 1, "left", true);
+		y += line + gap;
+		int bh = bottom - y - line - gap;
+		if (bh < row)
+			bh = row;
+		b.rect(x, y, iw, bh, "#33FFFFFF");
+		b.rect(x, y, iw, bh, b.accent, "tools.chat_meter_level");
+		b.rect(x + iw / 2 - 1, y, 2, bh, "#CCFFFFFF"); // el promedio de 10 minutos
+		y += bh + gap;
+		b.text(x, y, iw, line, "Promedio de 10 minutos: {tools.chat_meter_msgs_10min_avg:n}", 0.8f);
+	} else if (kind == "mood") {
+		sif = "participation.mood_messages";
+		b.text(x, y, iw, line, "Ánimo del chat", 1, "left", true, true);
+		y += line + gap;
+		static const char *moods[][2] = {
+			{"positive", "Positivo"}, {"negative", "Negativo"}, {"neutral", "Neutro"}, {"undefined", "Indefinido"}};
+		for (int i = 0, n = rows(row + gap, 4); i < n; i++, y += row + gap) {
+			std::string f = std::string("participation.mood_") + moods[i][0] + "_pct";
+			b.bar(x, y, iw, row, moods[i][1], "{" + f + "} %", f, "");
+		}
+	} else if (kind == "ranking") {
+		sif = "ranking.live_channels";
+		for (int i = 1, n = rows(row + gap, 10); i <= n; i++, y += row + gap) {
+			std::string c = "ranking.channels_" + std::to_string(i) + "_";
+			int num = b.size * 9 / 5;
+			b.rect(x, y, iw, row, "#80" + b.accent.substr(3), "", c + "mine"); // el canal propio
+			b.text(x, y, num, row, "{" + c + "position}", 1, "center", true, true, c + "channel");
+			b.text(x + num, y, iw * 7 / 10 - num, row, "{" + c + "channel}", 1, "left", false, false, c + "channel");
+			b.text(x + iw * 7 / 10, y, iw * 3 / 10 - gap, row, "{" + c + "viewers:n}", 1, "right", true, false, c + "viewers");
+		}
+	} else if (kind == "top_chatters") {
+		sif = "participation.top_chatters_1_active";
+		b.text(x, y, iw, line, "Los que más comentan", 1, "left", true, true);
+		y += line + gap;
+		for (int i = 1, n = rows(row, 5); i <= n; i++, y += row) {
+			std::string c = "participation.top_chatters_" + std::to_string(i) + "_";
+			b.text(x, y, iw * 3 / 4, row, std::to_string(i) + ". {" + c + "author}", 1, "left", false, false, c + "active");
+			b.text(x + iw * 3 / 4, y, iw / 4, row, "{" + c + "messages:n}", 1, "right", true, false, c + "active");
+		}
+	} else if (kind == "chat_watch") {
+		sif = "tools.chat_watch_active";
+		for (int i = 1, n = rows(row, 10); i <= n; i++, y += row) {
+			std::string c = "tools.chat_watch_terms_" + std::to_string(i) + "_";
+			b.text(x, y, iw * 7 / 10, row, "{" + c + "text}", 1, "left", false, false, c + "active");
+			b.text(x + iw * 7 / 10, y, iw * 3 / 10, row, "{" + c + "votes:n}", 1, "right", true, true, c + "active");
+		}
+	} else if (kind == "schedule") {
+		int half = (bottom - y) / 2;
+		b.text(x, y, iw, line, "Ahora · hasta las {schedule.current_end}", 0.7f, "left", false, true, "schedule.current_end");
+		b.text(x, y, iw, line, "Ahora", 0.7f, "left", false, true, "!schedule.current_end");
+		b.text(x, y + line, iw, half - line, "{schedule.current_program}", 1, "left", true);
+		y += half;
+		b.text(x, y, iw, line, "Después · {schedule.next_start}", 0.7f, "left", false, true);
+		b.text(x, y + line, iw, half - line, "{schedule.next_program}", 1, "left", true);
+	}
+	obs_data_t *root = obs_data_create();
+	obs_data_set_int(root, "width", w);
+	obs_data_set_int(root, "height", h);
+	obs_data_set_string(root, "show_if", sif.c_str());
+	obs_data_set_array(root, "elements", b.arr);
+	obs_data_array_release(b.arr);
+	std::string json = obs_data_get_json(root);
+	obs_data_release(root);
+	return json;
+}
+
+// Tamaño con el que arranca cada bloque: ancho, alto y letra
+static void block_size(const std::string &field, int &w, int &h, int &size)
+{
+	static const std::map<std::string, std::array<int, 3>> sizes = {
+		{"chat_list", {600, 800, 28}},         {"block_poll", {800, 420, 32}},      {"block_poll_last", {800, 430, 32}},
+		{"block_goal", {800, 190, 32}},        {"block_featured", {900, 200, 32}},  {"block_super_chat", {800, 200, 32}},
+		{"block_raffle", {600, 380, 32}},      {"block_likes", {600, 210, 32}},     {"block_moment", {800, 140, 36}},
+		{"block_chat_meter", {700, 190, 32}},  {"block_mood", {600, 330, 32}},      {"block_ranking", {700, 640, 30}},
+		{"block_top_chatters", {600, 330, 30}}, {"block_chat_watch", {600, 300, 32}}, {"block_schedule", {800, 230, 34}}};
+	auto it = sizes.find(field);
+	if (it == sizes.end())
+		return;
+	w = it->second[0];
+	h = it->second[1];
+	size = it->second[2];
+}
+
 // Arma el diseño de un elemento suelto: un texto (y un fondo si tiene color) del tamaño elegido
 static std::string single_layout(obs_data_t *settings)
 {
 	if (is_chat_list(settings))
 		return chat_list_layout(settings);
+	if (is_block(settings))
+		return block_layout(settings);
 	int w = (int)obs_data_get_int(settings, "single_w"), h = (int)obs_data_get_int(settings, "single_h");
 	w = w < 1 ? 1 : (w > 7680 ? 7680 : w);
 	h = h < 1 ? 1 : (h > 4320 ? 4320 : h);
@@ -1732,7 +2063,7 @@ struct IcuSource {
 	std::atomic<bool> needs_key{false};
 	std::atomic<size_t> keys_seen{0};
 	float key_wait = 0, key_retry = 0;
-	std::atomic<bool> chat_list{false}; // elemento suelto «Chat: Listado»: se puede estirar con el mouse
+	std::atomic<bool> chat_list{false}; // elemento suelto gráfico (listado del chat o bloque): se puede estirar con el mouse
 	float stretch_wait = 0;
 	int interval_s = 3, hide_after_s = 60;
 	uint64_t config_version = 0;
@@ -2271,7 +2602,7 @@ void IcuSource::apply(obs_data_t *settings)
 	std::string layout = mode == "single" ? single_layout(settings)
 			     : is_view	      ? std::string(obs_data_get_string(settings, "view_layout"))
 					      : std::string(obs_data_get_string(settings, "layout"));
-	chat_list = is_chat_list(settings);
+	chat_list = is_block(settings);
 	if (is_view && layout.empty())
 		layout = "{\"width\":1920,\"height\":1080,\"elements\":[]}";
 	obs_data_t *root = obs_data_create_from_json(layout.c_str());
@@ -2770,12 +3101,15 @@ static void show_mode(obs_properties_t *props, obs_data_t *settings)
 	obs_property_set_visible(obs_properties_get(props, "grp_view"), view);
 	// Elemento suelto: los controles del texto o los del listado del chat
 	if (m == "single") {
-		bool list = is_chat_list(settings);
+		bool list = is_block(settings), chat = is_chat_list(settings);
 		for (const char *n : {"single_text", "single_title", "single_bg", "single_align", "single_wrap", "single_anim",
 				      "single_show_if"})
 			obs_property_set_visible(obs_properties_get(props, n), !list);
-		for (const char *n : {"chat_bg_color", "chat_bg_opacity", "chat_author_color", "chat_photos", "chat_newest"})
+		for (const char *n : {"chat_bg_color", "chat_bg_opacity", "chat_author_color"})
 			obs_property_set_visible(obs_properties_get(props, n), list);
+		for (const char *n : {"chat_photos", "chat_newest"})
+			obs_property_set_visible(obs_properties_get(props, n), chat);
+		obs_property_set_description(obs_properties_get(props, "chat_author_color"), chat ? "Color del autor" : "Color de acento");
 	}
 	// La vista no usa clave: el enlace ya da acceso a lo que muestra
 	for (const char *name : {"key_id", "key_app", "key_info"}) {
@@ -2795,24 +3129,27 @@ static bool mode_changed(obs_properties_t *props, obs_property_t *, obs_data_t *
 static bool field_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	const char *f = obs_data_get_string(settings, "single_field");
-	if (is_chat_list(settings)) {
-		// Primera vez: el tamaño de un renglón no sirve para una lista
-		if (obs_data_get_int(settings, "single_h") < 200) {
-			obs_data_set_int(settings, "single_w", 600);
-			obs_data_set_int(settings, "single_h", 800);
-			obs_data_set_int(settings, "single_pad", 16);
-			obs_data_t *old = obs_data_get_obj(settings, "single_font"), *font = obs_data_create();
-			obs_data_apply(font, old);
-			obs_data_release(old);
-			obs_data_set_int(font, "size", 28);
-			obs_data_set_int(font, "flags", 0);
-			obs_data_set_obj(settings, "single_font", font);
-			obs_data_release(font);
-		}
-		show_mode(props, settings);
-		return true;
+	// Al pasar de un elemento a otro cambia también el tamaño: el de un renglón no sirve para una lista, ni al revés.
+	// OBS llama acá también al abrir las propiedades: si el elemento es el mismo, el tamaño elegido no se toca
+	std::string applied = obs_data_get_string(settings, "single_applied"), now = is_block(settings) ? f : "";
+	if (applied.empty() && now == "chat_list" && obs_data_get_int(settings, "single_h") >= 200)
+		obs_data_set_string(settings, "single_applied", (applied = now).c_str()); // listado hecho con la 1.6.0
+	if (applied != now) {
+		int w = 800, h = 100, size = 48;
+		block_size(now, w, h, size);
+		obs_data_set_int(settings, "single_w", w);
+		obs_data_set_int(settings, "single_h", h);
+		obs_data_set_int(settings, "single_pad", now.empty() ? 0 : 16);
+		obs_data_t *old = obs_data_get_obj(settings, "single_font"), *font = obs_data_create();
+		obs_data_apply(font, old);
+		obs_data_release(old);
+		obs_data_set_int(font, "size", size);
+		obs_data_set_int(font, "flags", now.empty() ? 1 : 0);
+		obs_data_set_obj(settings, "single_font", font);
+		obs_data_release(font);
+		obs_data_set_string(settings, "single_applied", now.c_str());
 	}
-	if (!*f) {
+	if (!*f || !now.empty()) {
 		show_mode(props, settings);
 		return true;
 	}

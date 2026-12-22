@@ -55,6 +55,10 @@ Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarl
      en la vista previa (o con ancho y alto) entran más mensajes; la letra queda siempre del tamaño elegido. El fondo
      es de un color con su opacidad, y con 0 % queda transparente. Muestra como mucho los mensajes que manda la
      consulta («Mensajes del chat» en Acceso remoto, hasta 50).
+     Hay más elementos gráficos en la misma lista, que se estiran igual: encuesta en curso y última encuesta (con
+     barras), meta, mensaje destacado, último Super Chat, sorteo, ronda de likes, segmento, medidor y ánimo del chat,
+     los que más comentan, búsqueda en el chat, programación y ranking. Cada uno se ve solo cuando hay algo para
+     mostrar, y la consulta tiene que tener tildado ese dato en Acceso remoto.
    - **Vista de la web**: se pega el enlace de una vista armada en el panel (Integración > Vistas para superponer) y
      la placa se dibuja como en la web: elementos, posiciones, colores, títulos y animación. No hace falta clave:
      el enlace da acceso solo a lo que muestra esa vista. Si la vista se cambia en el panel, la fuente la actualiza
