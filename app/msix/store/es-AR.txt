@@ -60,11 +60,15 @@ ICU.Live
 Sitio web: https://icu.live
 Privacidad: https://icu.live/privacy.html
 
-== Capturas: pendientes (1920×1080, con datos de muestra) ==
-01 la app con una clave cargada · 02 listado del chat en OBS · 03 encuesta y meta · 04 ranking
+== Capturas (1920×1080, con datos de muestra) ==
+Carpeta es-AR: 01-app · 02-chat · 03-encuesta · 04-ranking. Carpeta art: póster, caja e icono de la aplicación.
+
+== Datos del envío ==
+Mercado: solo Argentina, sin mercados futuros. Precio: gratis. Categoría: Fotos y vídeos.
+Publicación: manual (después de aprobada, «Publicar ahora»).
 
 == Notas para la certificación (en inglés, las lee el revisor) ==
 This app is a companion for OBS Studio (https://obsproject.com). It validates the user's ICU.Live query key against https://cdn.icu.live and copies its own OBS plugin, included in this package, to C:\ProgramData\obs-studio\plugins\icu-live, the folder where OBS Studio loads third-party plugins. It does not download code and requests administrator rights only to uninstall an older version of the plugin (up to 1.4.0), if one is present.
 runFullTrust: the app is a desktop (WinForms) application and must write the plugin to that shared folder, outside the package storage, so that OBS Studio can load it.
-To test: install OBS Studio, open this app, paste the test key below, press "Validar y agregar", then open OBS Studio and add an "ICU.Live" source.
+To test: install OBS Studio, open this app, paste the test key listed under Credentials, press "Validar y agregar", then open OBS Studio and add an "ICU.Live" source.
 Test key: (cargarla solo en Partner Center, nunca en este archivo)
