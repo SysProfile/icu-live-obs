@@ -18,19 +18,12 @@ Las imágenes de este README son ejemplos con datos ficticios.
 
 ## Descargar e instalar
 
-1. Bajá **`ICU.Live-OBS-<versión>-Instalador.exe`** de la última versión:
-   https://github.com/SysProfile/icu-live-obs/releases/latest
-2. Cerrá OBS Studio y abrí el instalador. Windows puede mostrar «Windows protegió su PC» porque el instalador no
-   está firmado: tocá **Más información** y después **Ejecutar de todas formas**.
+1. Con OBS Studio cerrado, instalá **ICU.Live para OBS** desde la Microsoft Store:
+   https://apps.microsoft.com/detail/9pnzh8h7hwpm
+2. Abrí la app y pegá la clave de la consulta: la valida y copia el plugin en OBS.
 3. Abrí OBS: en **Fuentes**, «+», aparece **ICU.Live**.
 
-Desde la 1.4.0 el plugin avisa solo cuando hay una versión nueva: al abrir OBS consulta en GitHub el último release
-(como mucho una vez por día) y, si es más nuevo, muestra un cartel una vez por versión y un aviso con el botón
-«Descargar la versión nueva» arriba de las propiedades de cada fuente ICU.Live, hasta que actualices.
-
-Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11. Para quitarlo: Configuración > Aplicaciones >
-«ICU.Live para OBS» > Desinstalar. También está el `.zip` para instalarlo a mano: se descomprime en
-`C:\ProgramData\obs-studio\plugins` (queda la carpeta `icu-live`).
+Las versiones nuevas llegan por la tienda. Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11.
 
 ## Uso
 
