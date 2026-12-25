@@ -1,7 +1,6 @@
 # ICU.Live para OBS
 
-Plugin de OBS Studio que agrega la fuente **ICU.Live**: una placa armada por elementos (rectángulos, formas, textos e imágenes, dibujados con DirectWrite: emojis de color incluidos) que
-se llena con los datos en vivo de la API de ICU.Live (`https://cdn.icu.live/v1/<parte>?format=vmix`, con la clave en la cabecera `X-API-Key`).
+Plugin de OBS Studio que agrega la fuente **ICU.Live**: una placa armada por elementos (rectángulos, formas, textos e imágenes, emojis de color incluidos) que se llena con los datos en vivo de la API de ICU.Live (`https://cdn.icu.live/v1/<parte>?format=vmix`, con la clave en la cabecera `X-API-Key`).
 
 <table>
 <tr>
@@ -18,23 +17,54 @@ Las imágenes de este README son ejemplos con datos ficticios.
 
 ## Descargar e instalar
 
-1. Con OBS Studio cerrado, instalá **ICU.Live para OBS** desde la Microsoft Store:
-   https://apps.microsoft.com/detail/9pnzh8h7hwpm
-2. Abrí la app y pegá la clave de la consulta: la valida y copia el plugin en OBS.
-3. Abrí OBS: en **Fuentes**, «+», aparece **ICU.Live**.
+Necesita OBS Studio 30 o posterior. Instalalo con OBS cerrado; después, en **Fuentes**, «+», aparece **ICU.Live**.
 
-Las versiones nuevas llegan por la tienda. Necesita OBS Studio 30 o posterior, de 64 bits, en Windows 10 u 11.
+| Sistema | Descarga | Requisitos |
+|---|---|---|
+| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9pnzh8h7hwpm) | Windows 10 u 11, de 64 bits |
+| Mac | [ICU.Live-OBS-Mac.pkg](https://cdn.icu.live/portal/obs/ICU.Live-OBS-Mac.pkg) | macOS 13 o posterior, procesador Apple (M1 en adelante) |
+| Debian, Ubuntu y derivados | [obs-icu-live_amd64.deb](https://cdn.icu.live/portal/obs/obs-icu-live_amd64.deb) | x86_64 |
+| Fedora y openSUSE | [obs-icu-live.x86_64.rpm](https://cdn.icu.live/portal/obs/obs-icu-live.x86_64.rpm) | x86_64 |
+| Arch y derivados | [obs-icu-live-x86_64.pkg.tar.zst](https://cdn.icu.live/portal/obs/obs-icu-live-x86_64.pkg.tar.zst) | x86_64 |
+
+### Windows
+
+Abrí la app **ICU.Live para OBS** y pegá la clave de la consulta: la valida y copia el plugin en OBS. Las versiones nuevas
+llegan por la tienda.
+
+### Mac
+
+Abrí el `.pkg` con doble clic. Está firmado por SysProfile y validado por Apple, y se instala solo para tu usuario, sin pedir
+la contraseña. Para actualizar, bajá e instalá el nuevo encima. Para desinstalar, borrá `icu-live.plugin` de
+`~/Library/Application Support/obs-studio/plugins`.
+
+### Linux
+
+Desde la carpeta donde bajaste el paquete (instala también lo que falte, incluido OBS):
+
+```bash
+sudo apt install ./obs-icu-live_amd64.deb                                # Debian y Ubuntu
+sudo dnf install ./obs-icu-live.x86_64.rpm                               # Fedora
+sudo zypper install --allow-unsigned-rpm ./obs-icu-live.x86_64.rpm       # openSUSE
+sudo pacman -U obs-icu-live-x86_64.pkg.tar.zst                           # Arch
+```
+
+Para actualizar, instalá el nuevo encima. Se desinstala como cualquier paquete (`sudo apt remove obs-icu-live`). Ubuntu 22.04
+trae un OBS anterior al 30: primero hay que instalar el del repositorio oficial de OBS. No sirve para el OBS de Flatpak ni el
+de Snap, que no leen los plugins del sistema.
 
 ## Uso
 
 1. Agregar una fuente **ICU.Live** a la escena.
-2. Pegar la **clave de la consulta** (se crea en el panel, Integración > Acceso remoto para aplicaciones). Al aceptar, la clave se
-   guarda cifrada para tu usuario de Windows (DPAPI) en `%APPDATA%\obs-studio\plugin_config\icu-live\keys.json`
-   y sale de la configuración de la fuente: si compartís o exportás la colección de escenas, la clave no va con
-   ella (solo sus últimos 4 caracteres, para reconocerla). En otra PC (o con otro usuario) hay que pegarla de
-   nuevo. DPAPI la protege de otros usuarios y de otras PC, no de programas que corren con tu mismo usuario de
-   Windows. La clave viaja en la cabecera `X-API-Key`, no en la URL, solo hacia `https://cdn.icu.live` y sin
-   seguir redirecciones.
+2. Cargar la **clave de la consulta** (se crea en el panel, Integración > Acceso remoto para aplicaciones). Se carga una
+   sola vez por computadora y la usan todas las fuentes: en Windows, en la app **ICU.Live para OBS**; en Mac y Linux, en
+   «Clave nueva», en las propiedades de cualquier fuente ICU.Live. Con más de un canal, cada fuente elige el suyo.
+   - La clave no queda en la fuente: si compartís o exportás la colección de escenas, no va con ella. En otra computadora
+     (o con otro usuario) hay que cargarla de nuevo.
+   - Se guarda cifrada para tu usuario en Windows (DPAPI) y en el Llavero en Mac. En Linux queda sin cifrar en
+     `~/.config/ICU.Live/obs/keys.json`, que solo puede leer tu usuario. En ningún caso está protegida de otros programas
+     que corran con tu mismo usuario.
+   - Viaja en la cabecera `X-API-Key`, no en la URL, solo hacia `https://cdn.icu.live` y sin seguir redirecciones.
 3. Elegir el **tipo**:
    - **Tarjeta**: una placa armada. Se elige una **plantilla** (Canal, Chat, Encuesta, Meta, Destacado y las demás
      de la lista) y se puede editar su **diseño** (JSON). Abrir Propiedades no pisa lo editado; solo elegir otra
@@ -117,7 +147,7 @@ abajo dice qué se importó y qué quedó afuera.
 
 - Se importan rectángulos, elipses y triángulos (colores lisos o degradados, bordes, recortes), textos (letra,
   tamaño, negrita, color, alineación) e imágenes. Las imágenes del .gtzip quedan en
-  `%APPDATA%\obs-studio\plugin_config\icu-live\images` y el diseño las usa como `"src": "local:<archivo>"`.
+  la carpeta `images` de la configuración del plugin (en Windows, `%APPDATA%\obs-studio\plugin_config\icu-live\images`) y el diseño las usa como `"src": "local:<archivo>"`.
 - Un texto cuyo nombre es una columna de la API (como en los títulos GT del portal: `viewers`,
   `messages_1_text`, `poll_options_1_pct`…) queda conectado a ese dato, y el texto fijo de la muestra se conserva
   (`27647 espectadores` → `{channel.viewers:n} espectadores`). También se puede nombrar el texto en vMix como
@@ -126,7 +156,7 @@ abajo dice qué se importó y qué quedó afuera.
   (el ticker queda como texto quieto). Los formatos propios de vMix, como el reloj `{0:HH:mm}`, quedan como texto.
 
 Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la letra se achica hasta que entre
-(nunca se corta). Los emojis salen en color; las banderas no, porque Windows no las trae.
+(nunca se corta). Los emojis salen en color; en Windows las banderas no, porque no las trae.
 
 ## Títulos GT para vMix
 
@@ -277,11 +307,10 @@ Necesita Visual Studio (C++) y OBS instalado. `deps/` no va al repositorio:
 .\build.ps1 -Install   # además lo copia a C:\ProgramData\obs-studio\plugins\icu-live
 ```
 
-El instalador se arma con Inno Setup 6 después de compilar:
+El paquete de la Microsoft Store (la app con el plugin adentro) se arma con `build-msix.ps1`, que explica los pasos en su
+encabezado. Necesita además el SDK de .NET y el de Windows.
 
-```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.4.0 installer\icu-live-obs.iss
-```
+`tools/render-test.cpp` dibuja una placa sin abrir OBS, para comparar los tres sistemas (en su encabezado dice cómo se usa).
 
 `tools/gt-test.cpp` prueba el importador sin OBS (`gt-test <título.gtzip> <salida.json>`): se compila con
 `src/gt-import.cpp`, `/DGT_TEST`, `obs.lib`, `shlwapi.lib` y `xmllite.lib`, y deja las imágenes en la carpeta de la
@@ -292,24 +321,17 @@ variable `GT_TEST_IMAGES`.
 El mismo plugin, con las mismas plantillas y la importación de títulos GT. Lo propio de cada sistema está en
 `src/posix.cpp` (red y claves), `src/gfx-coretext.cpp` (dibujo en Mac) y `src/gfx-cairo.cpp` (dibujo en Linux).
 Se compila con `build.sh`, que explica qué necesita en su encabezado; `package-mac.sh` arma el instalador de Mac, firmado y
-validado por Apple.
+validado por Apple, y `package-linux.sh`, los paquetes `.deb`, `.rpm` y `.pkg.tar.zst`.
 
 ```bash
 ./build.sh             # deja build/icu-live.plugin (Mac) o build/linux/icu-live (Linux)
 ./build.sh --install   # además lo copia a la carpeta de plugins de tu usuario
 ```
 
-- **La clave** se pega en las propiedades de la fuente («Clave nueva») y al aceptar sale de la escena. En Mac queda en
-  el Llavero; en Linux, sin cifrar, en `~/.config/ICU.Live/obs/keys.json`, que solo puede leer tu usuario.
 - **La letra** de las plantillas (Segoe UI) es de Windows: en Mac se usa la del sistema y en Linux Open Sans, Noto Sans o
   DejaVu Sans, la que haya.
-- Necesita OBS 30 o posterior. Probado con OBS 33 en macOS 27 (Apple Silicon) y, en pantalla virtual, con Ubuntu 24.04,
-  Debian 13, Fedora 45 y Arch (OBS 30 a 33). El OBS de Flatpak no usa esta carpeta de plugins.
-
-## Etapas
-
-1. Fuente por elementos con plantillas. Hecha.
-2. Importar títulos GT (.gtzip) de vMix y convertirlos al diseño. Hecha (sin animaciones ni efectos).
+- Probado con OBS 33 en macOS 27 (Apple Silicon) y con OBS 30 a 33 en Ubuntu 24.04, Debian 13, Fedora 45 y
+  Arch. En openSUSE Tumbleweed (OBS 33) se comprobó que se instala y que OBS lo carga.
 
 ## Licencia
 

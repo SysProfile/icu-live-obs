@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ICU.Live.OBS</AssemblyName>
     <RootNamespace>IcuLiveObs</RootNamespace>
-    <ApplicationIcon>..\installer\icu-live.ico</ApplicationIcon>
+    <ApplicationIcon>icu-live.ico</ApplicationIcon>
     <Version>1.7.0</Version>
     <Company>SysProfile S.R.L.</Company>
     <Product>ICU.Live para OBS</Product>
