@@ -19,6 +19,7 @@
 #endif
 
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -62,19 +63,22 @@ static int on_progress(void *user, curl_off_t, curl_off_t, curl_off_t, curl_off_
 	return ((NetHandle *)user)->abort ? 1 : 0;
 }
 
+#ifndef CURL_IGNORE_DEPRECATION
+#define CURL_IGNORE_DEPRECATION(statements) statements
+#endif
+
 static void only_https(CURL *c)
 {
 #if LIBCURL_VERSION_NUM >= 0x075500
-	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
-	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-#else
-	curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
-	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+	if (curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https") == CURLE_OK)
+		return;
 #endif
+	// La biblioteca del sistema puede ser más vieja que los encabezados con que se compiló
+	CURL_IGNORE_DEPRECATION(curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);)
 }
 
-std::string http_get(const std::string &url, const std::string &api_key, int &status, int &retry_after,
-		     std::atomic<HINTERNET> *cancel)
+std::string http_get_once(const std::string &url, const std::string &api_key, int &status, int &retry_after,
+			  std::atomic<HINTERNET> *cancel, std::string &location)
 {
 	status = 0;
 	retry_after = 0;
@@ -102,11 +106,8 @@ std::string http_get(const std::string &url, const std::string &api_key, int &st
 	curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
 	curl_easy_setopt(c, CURLOPT_XFERINFODATA, h);
 	curl_slist *headers = nullptr;
-	if (api_key.empty()) {
-		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-		curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
-	} else {
-		// La clave va en una cabecera, no en la URL, y no se siguen redirecciones: iría a otro servidor
+	if (!api_key.empty()) {
+		// La clave va en una cabecera, no en la URL
 		headers = curl_slist_append(headers, ("X-API-Key: " + api_key).c_str());
 		curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
 	}
@@ -118,6 +119,9 @@ std::string http_get(const std::string &url, const std::string &api_key, int &st
 		curl_off_t ra = 0;
 		if (curl_easy_getinfo(c, CURLINFO_RETRY_AFTER, &ra) == CURLE_OK)
 			retry_after = (int)ra;
+		char *to = nullptr;
+		if (curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &to) == CURLE_OK && to)
+			location = to;
 	} else
 		body.clear();
 	curl_slist_free_all(headers);
@@ -320,8 +324,14 @@ std::string keys_path()
 
 static obs_data_t *keys_load()
 {
-	obs_data_t *root = obs_data_create_from_json_file(keys_path().c_str());
-	return root ? root : obs_data_create();
+	std::string path = keys_path();
+	obs_data_t *root = obs_data_create_from_json_file(path.c_str());
+	if (root)
+		return root;
+	// Un archivo que no se entiende se aparta en lugar de pisarlo: puede tener las claves de otros canales
+	if (os_file_exists(path.c_str()) && rename(path.c_str(), (path + ".bak").c_str()) == 0)
+		blog(LOG_WARNING, "[ICU.Live] no se pudo leer keys.json: quedó como keys.json.bak");
+	return obs_data_create();
 }
 
 // Escribe con permiso solo para el usuario desde el principio, y recién entonces reemplaza el anterior
@@ -398,7 +408,12 @@ std::string key_read(const std::string &enc)
 	// Se lee una vez por sesión: el Llavero puede pedir permiso y la clave se consulta seguido
 	static std::mutex m;
 	static std::vector<std::pair<std::string, std::string>> known;
+	// Si se niega el permiso, no se vuelve a preguntar por 5 minutos
+	static std::map<std::string, uint64_t> denied;
 	std::lock_guard<std::mutex> g(m);
+	auto no = denied.find(enc);
+	if (no != denied.end() && os_gettime_ns() - no->second < 300000000000ULL)
+		return "";
 	for (auto &k : known)
 		if (k.first == enc)
 			return k.second;
@@ -411,7 +426,8 @@ std::string key_read(const std::string &enc)
 	if (st == errSecSuccess && found) {
 		key.assign((const char *)CFDataGetBytePtr((CFDataRef)found), (size_t)CFDataGetLength((CFDataRef)found));
 		known.push_back({enc, key});
-	}
+	} else
+		denied[enc] = os_gettime_ns();
 	if (found)
 		CFRelease(found);
 	return key;

@@ -51,7 +51,12 @@ sudo pacman -U obs-icu-live-x86_64.pkg.tar.zst                           # Arch
 
 Para actualizar, instalá el nuevo encima. Se desinstala como cualquier paquete (`sudo apt remove obs-icu-live`). Ubuntu 22.04
 trae un OBS anterior al 30: primero hay que instalar el del repositorio oficial de OBS. No sirve para el OBS de Flatpak ni el
-de Snap, que no leen los plugins del sistema.
+de Snap, que no leen los plugins del sistema: si usás uno de esos, el paquete te instala además el OBS de tu distribución. Si
+antes copiaste el plugin a mano, borrá `~/.config/obs-studio/plugins/icu-live`.
+
+Al desinstalar, en Mac y Linux quedan la clave y las imágenes del chat guardadas. Para borrar la clave, usá antes «Quitar la
+clave de este canal», en las propiedades de la fuente. Las imágenes están en `~/Library/Caches/ICU.Live` (Mac) y
+`~/.cache/icu-live` (Linux).
 
 ## Uso
 
@@ -226,7 +231,7 @@ están todos juntos en [`vmix/ICU.Live-vMix-titulos-GT.zip`](vmix/ICU.Live-vMix-
 ```
 
 - Cada texto usa marcadores `{parte.campo}` y puede mezclar partes: `{chat.messages_1_author}: {chat.messages_1_text}`.
-  Las partes son las de la API (`channel`, `chat`, `polls`, `tools`, `schedule`, `participation`) y los campos son
+  Las partes son las de la API (`channel`, `chat`, `polls`, `tools`, `schedule`, `participation`, `ranking`) y los campos son
   las columnas del formato `vmix` (se ven en el portal, cdn.icu.live).
 - `:n` separa los miles con punto (`27.647`).
 - Si todos los marcadores de un texto vienen vacíos, el texto no se muestra.

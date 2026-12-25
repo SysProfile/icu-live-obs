@@ -497,6 +497,11 @@ static std::string endpoint_of(const std::string &col)
 	for (auto *p : tools_pre)
 		if (col.compare(0, strlen(p), p) == 0)
 			return "tools";
+	if (col.compare(0, 5, "mood_") == 0)
+		return "participation";
+	if (col.compare(0, 9, "channels_") == 0 || col.compare(0, 5, "mine_") == 0 || col == "live_channels" ||
+	    col == "live_viewers")
+		return "ranking";
 	if (channel_cols.count(col) || col.compare(0, 6, "trend_") == 0 || col.compare(0, 18, "production_alerts_") == 0)
 		return "channel";
 	return "";
@@ -507,7 +512,7 @@ static bool numeric_col(const std::string &col)
 	static const std::set<std::string> n = {"viewers", "likes", "subscribers", "program_peak", "program_avg",
 						 "day_peak", "day_avg", "poll_votes", "goal_current", "goal_target",
 						 "goal_remaining", "raffle_participants"};
-	return n.count(col) > 0;
+	return n.count(col) > 0 || (col.size() > 8 && col.compare(col.size() - 8, 8, "_viewers") == 0);
 }
 
 // #AARRGGBB de vMix tal cual (el diseño usa el mismo orden)
@@ -569,6 +574,10 @@ static void add_text(const XNode *n, const std::wstring &text, double x, double 
 	std::string t = utf8(text);
 	std::string ep = name.find('.') != std::string::npos ? name.substr(0, name.find('.')) : endpoint_of(name);
 	std::string col = name.find('.') != std::string::npos ? name.substr(name.find('.') + 1) : name;
+	// vMix no deja repetir un nombre: las copias de una barra alta terminan en _2, _3… y muestran la misma columna
+	size_t bar = col.rfind("_bar_");
+	if (bar != std::string::npos && col.find_first_not_of("0123456789", bar + 5) == std::string::npos)
+		col.resize(bar + 4);
 	if (!ep.empty() && t.find('{') == std::string::npos) {
 		std::string marker = "{" + ep + "." + col + (numeric_col(col) ? ":n" : "") + "}";
 		// El texto fijo de alrededor (vMix lo guarda aparte, en el formato del Data Source) se saca de la muestra:

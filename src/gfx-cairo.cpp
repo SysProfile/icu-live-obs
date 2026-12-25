@@ -8,16 +8,31 @@
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+
+// Con el tamaño a la vista, antes de reservar memoria: con 0 el decodificador se detiene
+static void check_size(GdkPixbufLoader *ld, int w, int h, gpointer too_big)
+{
+	if (w <= 8192 && h <= 8192)
+		return;
+	*(bool *)too_big = true;
+	gdk_pixbuf_loader_set_size(ld, 0, 0);
+}
 
 bool gfx_decode(const std::vector<BYTE> &bytes, GfxImage &out)
 {
 	if (bytes.empty())
 		return false;
 	GdkPixbufLoader *ld = gdk_pixbuf_loader_new();
-	bool ok = gdk_pixbuf_loader_write(ld, bytes.data(), bytes.size(), nullptr);
-	ok = gdk_pixbuf_loader_close(ld, nullptr) && ok;
+	bool too_big = false;
+	g_signal_connect(ld, "size-prepared", G_CALLBACK(check_size), &too_big);
+	// De a partes, para cortar apenas se sabe el tamaño
+	bool ok = true;
+	for (size_t at = 0; ok && !too_big && at < bytes.size(); at += 4096)
+		ok = gdk_pixbuf_loader_write(ld, bytes.data() + at, std::min<size_t>(4096, bytes.size() - at), nullptr);
+	ok = gdk_pixbuf_loader_close(ld, nullptr) && ok && !too_big;
 	GdkPixbuf *pb = ok ? gdk_pixbuf_loader_get_pixbuf(ld) : nullptr;
 	int w = pb ? gdk_pixbuf_get_width(pb) : 0, h = pb ? gdk_pixbuf_get_height(pb) : 0;
 	if (w > 0 && h > 0 && w <= 8192 && h <= 8192) {
@@ -47,7 +62,6 @@ static void paint_image(cairo_t *cr, const GfxImage &img, double x, double y, do
 {
 	if (!img.w || !img.h || w <= 0 || h <= 0)
 		return;
-	// Achicada a menos de la mitad se promedia antes, para que las fotos no queden con dientes
 	cairo_surface_t *s = cairo_image_surface_create_for_data((unsigned char *)img.px.data(), CAIRO_FORMAT_ARGB32, img.w,
 								 img.h, img.w * 4);
 	cairo_save(cr);
@@ -74,7 +88,6 @@ struct CairoText : GfxText {
 	PangoLayout *layout = nullptr;
 	std::vector<GfxImage> pics;
 	uint32_t argb = 0;
-	double dx = 0; // corrimiento de la alineación sin ancho fijo
 	~CairoText() override
 	{
 		if (layout)
@@ -135,11 +148,11 @@ std::unique_ptr<GfxText> gfx_text(const GfxTextSpec &spec)
 	PangoContext *ctx = pango_font_map_create_context(font_map());
 	pango_cairo_update_context(t->cr, ctx);
 	t->layout = pango_layout_new(ctx);
-	g_object_unref(ctx); // la tiene el texto
 	pango_cairo_context_set_font_options(ctx, fo);
 	cairo_font_options_destroy(fo);
 	pango_cairo_context_set_shape_renderer(ctx, draw_inline, nullptr, nullptr);
 	pango_context_set_base_dir(ctx, PANGO_DIRECTION_LTR);
+	g_object_unref(ctx); // la sigue teniendo el texto
 	pango_layout_set_auto_dir(t->layout, FALSE);
 	PangoFontDescription *fd = pango_font_description_new();
 	pango_font_description_set_family(fd, family_of(spec.font).c_str());

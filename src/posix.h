@@ -26,9 +26,9 @@ typedef NetHandle *HINTERNET;
 // Corta el pedido y suelta la referencia (lo mismo que hace WinHttpCloseHandle con la sesión)
 void net_close(HINTERNET h);
 
-// GET https://… ; devuelve el cuerpo o vacío si falla. Con clave no sigue redirecciones.
-std::string http_get(const std::string &url, const std::string &api_key, int &status, int &retry_after,
-		     std::atomic<HINTERNET> *cancel);
+// GET https://… ; devuelve el cuerpo o vacío si falla. Nunca sigue redirecciones: deja la dirección en «location».
+std::string http_get_once(const std::string &url, const std::string &api_key, int &status, int &retry_after,
+			  std::atomic<HINTERNET> *cancel, std::string &location);
 
 // WebSocket: conecta a wss://<host><path>, avisa cada mensaje de texto y vuelve cuando se corta. Devuelve el código de
 // cierre (0 si no llegó a conectarse o se cortó la red). Manda un ping cada 25 s y se da por muerta a los 75 s sin nada.

@@ -58,7 +58,7 @@
 OBS_DECLARE_MODULE()
 
 // Versión del plugin: igual que la de la app ICU.Live para OBS (app/IcuLiveObs.csproj), que lo trae adentro
-#define ICU_PLUGIN_VERSION "1.7.0"
+#define ICU_PLUGIN_VERSION "1.7.1"
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -125,8 +125,9 @@ static void net_close(HINTERNET h)
 
 // GET https://… con WinHTTP; devuelve el cuerpo o vacío si falla
 // cancel: lugar donde queda la sesión mientras dura el pedido; cerrarla desde otro hilo lo corta (al cerrar OBS)
-static std::string http_get(const std::string &url, const std::string &api_key, int &status, int &retry_after,
-			    std::atomic<HINTERNET> *cancel)
+// location: a dónde manda una redirección (nunca se sigue sola)
+static std::string http_get_once(const std::string &url, const std::string &api_key, int &status, int &retry_after,
+				 std::atomic<HINTERNET> *cancel, std::string &location)
 {
 	status = 0;
 	retry_after = 0;
@@ -158,8 +159,8 @@ static std::string http_get(const std::string &url, const std::string &api_key, 
 						 WINHTTP_DEFAULT_ACCEPT_TYPES,
 						 uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
 			    : nullptr;
-	// Con la clave no se siguen redirecciones: WinHTTP reenviaría la cabecera a otro servidor
-	if (req && !api_key.empty()) {
+	// Las redirecciones las decide http_get: WinHTTP reenviaría la clave o iría a la red local
+	if (req) {
 		DWORD pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
 		WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &pol, sizeof(pol));
 	}
@@ -178,6 +179,17 @@ static std::string http_get(const std::string &url, const std::string &api_key, 
 		if (WinHttpQueryHeaders(req, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
 					WINHTTP_HEADER_NAME_BY_INDEX, &ra, &len, WINHTTP_NO_HEADER_INDEX))
 			retry_after = (int)ra;
+		wchar_t loc[2048] = {};
+		len = sizeof(loc) - sizeof(wchar_t);
+		if (code >= 300 && code < 400 &&
+		    WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc, &len,
+					WINHTTP_NO_HEADER_INDEX)) {
+			wchar_t abs[2048] = {};
+			DWORD n = 2048;
+			if (SUCCEEDED(UrlCombineW(wurl.c_str(), loc, abs, &n, 0)))
+				for (DWORD i = 0; i < n && abs[i]; i++)
+					location += abs[i] < 128 ? (char)abs[i] : '?';
+		}
 		DWORD avail = 0;
 		while (WinHttpQueryDataAvailable(req, &avail) && avail) {
 			std::string chunk(avail, '\0');
@@ -206,6 +218,25 @@ static const std::string &to_wide(const std::string &s)
 	return s;
 }
 #endif
+
+static bool public_image_host(const std::string &url);
+
+// Con la clave no se siguen redirecciones: iría a otro servidor. Sin ella (imágenes, vistas), hasta 5, solo por https y
+// revisando cada salto: un servidor público no puede mandar el pedido a la red local.
+static std::string http_get(const std::string &url, const std::string &api_key, int &status, int &retry_after,
+			    std::atomic<HINTERNET> *cancel)
+{
+	std::string at = url;
+	for (int hop = 0;; hop++) {
+		std::string location;
+		std::string body = http_get_once(at, api_key, status, retry_after, cancel, location);
+		if (location.empty() || !api_key.empty())
+			return body;
+		if (hop == 5 || location.size() > 2000 || location.compare(0, 8, "https://") != 0 || !public_image_host(location))
+			return "";
+		at = location;
+	}
+}
 
 static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &out);
 
@@ -1179,7 +1210,7 @@ static bool is_block(obs_data_t *settings)
 					  strncmp(obs_data_get_string(settings, "single_field"), "block_", 6) == 0);
 }
 
-// Elemento suelto «Chat: Listado» (Sergio, 21/12/2026): los últimos mensajes que entren en el ancho y el alto elegidos,
+// Elemento suelto «Chat: Listado»: los últimos mensajes que entren en el ancho y el alto elegidos,
 // con fondo transparente o de un color con su opacidad
 static std::string chat_list_layout(obs_data_t *settings)
 {
@@ -1236,7 +1267,7 @@ static std::string chat_list_layout(obs_data_t *settings)
 	return json;
 }
 
-// Bloques del elemento suelto (Sergio, 21/12/2026: «fijate qué otros elementos sueltos faltan»): los mismos que las vistas
+// Bloques del elemento suelto: los mismos que las vistas
 // de la web, estirables como el listado del chat. La letra es siempre la elegida; con más alto entran más renglones.
 struct BlockBuilder {
 	obs_data_array_t *arr = obs_data_array_create();
@@ -1516,7 +1547,7 @@ static std::string single_layout(obs_data_t *settings)
 	int pad = (int)obs_data_get_int(settings, "single_pad");
 	if (pad * 2 >= w)
 		pad = 0;
-	// Título encima del dato (Sergio, 18/12/2026, como en las vistas): más chico y un poco transparente
+	// Título encima del dato, como en las vistas: más chico y un poco transparente
 	std::string title = obs_data_get_string(settings, "single_title");
 	int fsize = size > 0 ? size : 48, top = 0;
 	if (!title.empty()) {
@@ -1846,7 +1877,7 @@ struct TextRenderer {
 			if (!lay || FAILED(lay->GetMetrics(&m)))
 				continue;
 			float rh = m.height > side ? m.height : side;
-			// Se llena hasta el borde: el mensaje más viejo queda cortado ahí, sin dejar un hueco (Sergio, 21/12/2026)
+			// Se llena hasta el borde: el mensaje más viejo queda cortado ahí, sin dejar un hueco
 			if (!first && used + gap >= h)
 				break;
 			float y0 = used + (first ? 0 : gap);
@@ -2193,7 +2224,7 @@ static void disk_image_write(const std::string &url, const std::vector<BYTE> &by
 		std::filesystem::remove(tmp, ec);
 }
 
-// Que empiece como PNG, GIF, JPEG o WebP: una página de error con código 200 no se guarda
+// Que empiece como PNG, GIF, JPEG o WebP: otro formato (o una página de error con código 200) no se decodifica
 static bool looks_like_image(const std::vector<BYTE> &b)
 {
 	return b.size() > 12 && (memcmp(b.data(), "\x89PNG", 4) == 0 || memcmp(b.data(), "GIF8", 4) == 0 ||
@@ -2221,11 +2252,11 @@ static bool image_bytes(const std::string &url, std::vector<BYTE> &out, std::ato
 	if (!ib.ok) {
 		int code = 0, ra = 0;
 		std::string body = http_get(url, "", code, ra, cancel);
-		ib.ok = code == 200 && !body.empty() && body.size() < 4 * 1024 * 1024;
-		ib.bytes.clear();
-		if (ib.ok)
-			ib.bytes.assign(body.begin(), body.end());
-		if (ib.ok && on_disk && looks_like_image(ib.bytes))
+		ib.bytes.assign(body.begin(), body.end());
+		ib.ok = code == 200 && body.size() < 4 * 1024 * 1024 && looks_like_image(ib.bytes);
+		if (!ib.ok)
+			ib.bytes.clear();
+		if (ib.ok && on_disk)
 			disk_image_write(url, ib.bytes);
 	}
 	ib.at = now;
@@ -2267,6 +2298,8 @@ struct IcuSource {
 	std::atomic<size_t> keys_seen{0};
 	uint64_t remove_asked = 0;  // Mac y Linux: primer clic en «Quitar la clave»
 	bool key_not_saved = false; // Mac y Linux: la clave pegada no se pudo guardar
+	std::mutex typed_lock;
+	std::string typed_key; // Mac y Linux: clave escrita sin aceptar todavía, sacada de lo que OBS guarda (icu_save)
 	float key_wait = 0, key_retry = 0;
 	std::atomic<bool> chat_list{false}; // elemento suelto gráfico (listado del chat o bloque): se puede estirar con el mouse
 	float stretch_wait = 0;
@@ -2503,20 +2536,22 @@ void IcuSource::fetch_view(const std::string &b)
 
 #ifndef _WIN32
 // Averigua de qué canal es una clave, para mostrarlo en la lista (en Windows lo hace la app)
-static void name_key(const std::string &base, const std::string &key, std::atomic<HINTERNET> *cancel)
+// Devuelve false si no se pudo consultar (se reintenta)
+static bool name_key(const std::string &base, const std::string &key, std::atomic<HINTERNET> *cancel)
 {
 	for (auto &k : app_keys())
 		if (!k.channel.empty() && decrypt_b64(k.enc) == key)
-			return;
+			return true;
 	int code = 0, retry = 0;
 	DataMap row;
 	std::string body = http_get(base + "channel?format=vmix", key, code, retry, cancel);
 	if (code != 200 || !parse_row("channel", body, row))
-		return;
+		return false;
 	// «channel» es el canal; «name», el nombre que se le puso a la consulta
 	std::string name = row["channel.channel"].empty() ? row["channel.name"] : row["channel.channel"];
 	if (!name.empty())
 		key_set_channel(key, name);
+	return true;
 }
 #endif
 
@@ -2530,6 +2565,7 @@ void IcuSource::fetch_loop()
 		uint64_t last_cv = UINT64_MAX;
 #ifndef _WIN32
 		std::string named; // clave cuyo canal ya se averiguó
+		uint64_t name_next = 0;
 #endif
 		while (!stop) {
 			std::string b, k;
@@ -2547,9 +2583,11 @@ void IcuSource::fetch_loop()
 				dg = data_gen;
 			}
 #ifndef _WIN32
-			if (!k.empty() && k != named && k.compare(0, 5, "view:") != 0 && showing) {
-				named = k;
-				name_key(b, k, &cancel);
+			if (!k.empty() && k != named && k.compare(0, 5, "view:") != 0 && showing && os_gettime_ns() >= name_next) {
+				if (name_key(b, k, &cancel))
+					named = k;
+				else
+					name_next = os_gettime_ns() + 60000000000ULL;
 			}
 #endif
 			// Vista de la web: su diseño al empezar, cuando el servidor avisa que cambió y cada 5 minutos
@@ -2852,13 +2890,38 @@ static void apply_card_style(obs_data_t *settings, std::vector<Element> &els)
 #define KEY_LIST_INFO "De qué canal son los datos de esta fuente. Para agregar otro, pegá su clave en «Clave nueva»."
 #endif
 
+#ifndef _WIN32
+// OBS guarda la colección mientras la ventana de propiedades está abierta: lo escrito en «Clave nueva» pasa a la memoria
+// antes de que vaya al archivo. La marca «new_key_held» (sin la clave) dice que falta aceptar; si se cancela, OBS repone
+// los ajustes de antes, sin la marca, y la clave se descarta.
+static void icu_save(void *p, obs_data_t *settings)
+{
+	auto *s = (IcuSource *)p;
+	std::lock_guard<std::mutex> g(s->typed_lock);
+	std::string typed = obs_data_get_string(settings, "new_key");
+	if (typed.empty())
+		return;
+	s->typed_key = typed;
+	obs_data_erase(settings, "new_key");
+	obs_data_set_bool(settings, "new_key_held", true);
+}
+#endif
+
 void IcuSource::apply(obs_data_t *settings)
 {
 #ifndef _WIN32
 	// Clave recién pegada: se guarda aparte y se borra de la fuente, para que no quede en la colección de escenas
-	std::string typed = obs_data_get_string(settings, "new_key");
-	if (!typed.empty()) {
+	std::string typed;
+	{
+		std::lock_guard<std::mutex> g(typed_lock);
+		typed = obs_data_get_string(settings, "new_key");
+		if (typed.empty() && obs_data_get_bool(settings, "new_key_held"))
+			typed = typed_key;
+		typed_key.clear();
 		obs_data_erase(settings, "new_key");
+		obs_data_erase(settings, "new_key_held");
+	}
+	if (!typed.empty()) {
 		typed.erase(std::remove_if(typed.begin(), typed.end(), [](unsigned char c) { return c <= ' ' || c > '~'; }),
 			    typed.end());
 		std::string id = typed.empty() || typed.size() > 200 ? "" : key_store(typed);
@@ -3574,7 +3637,7 @@ static void update_check(std::string family)
 
 // Listado del chat: al estirarlo con el mouse en la vista previa, OBS agranda la imagen (la letra se deformaría).
 // Acá ese tamaño pasa a ser el ancho y el alto de la lista y la escala vuelve a 1, también durante el arrastre: la letra
-// queda siempre del tamaño elegido y lo que cambia es cuántos mensajes entran (Sergio, 21/12/2026).
+// queda siempre del tamaño elegido y lo que cambia es cuántos mensajes entran.
 struct StretchSearch {
 	obs_source_t *source;
 	obs_sceneitem_t *item = nullptr;
@@ -3718,7 +3781,11 @@ static bool remove_key_clicked(obs_properties_t *, obs_property_t *prop, void *d
 	obs_data_t *st = obs_source_get_settings(src);
 	std::string id = obs_data_get_string(st, "key_id");
 	std::vector<AppKey> all = app_keys();
-	if (id.empty() && all.size() == 1)
+	// Con una sola clave se usa esa, aunque la fuente tenga elegida una que ya no está
+	bool listed = false;
+	for (auto &k : all)
+		listed = listed || k.id == id;
+	if (!listed && all.size() == 1)
 		id = all[0].id;
 	if (!id.empty())
 		key_remove(id);
@@ -3742,7 +3809,7 @@ static obs_properties_t *icu_properties(void *p)
 	update_properties(props);
 #endif
 	// El canal sale de la clave cargada en la app ICU.Live para OBS. Con una sola no se muestra nada: no hay qué elegir
-	// (Sergio, 21/12/2026). La lista aparece con más de un canal, y sin ninguno, el aviso y el botón que abre la app.
+	//. La lista aparece con más de un canal, y sin ninguno, el aviso y el botón que abre la app.
 	std::vector<AppKey> akeys = app_keys();
 	std::string cur_id, cur_ref, cur_hint;
 	if (p) {
@@ -4221,6 +4288,9 @@ MODULE_EXPORT bool obs_module_load(void)
 	info.create = icu_create;
 	info.destroy = icu_destroy;
 	info.update = icu_update;
+#ifndef _WIN32
+	info.save = icu_save;
+#endif
 	info.get_defaults = icu_defaults;
 	info.get_properties = icu_properties;
 	info.video_tick = source_tick;

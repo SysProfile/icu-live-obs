@@ -21,6 +21,8 @@ codesign --verify --strict "$W/root/icu-live.plugin"
 # Que siempre vaya a la carpeta de OBS, aunque haya otra copia en el disco
 pkgbuild --analyze --root "$W/root" "$W/parts.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$W/parts.plist"
+# Reemplaza siempre lo que haya, aunque sea una versión más nueva
+plutil -replace 0.BundleIsVersionChecked -bool NO "$W/parts.plist"
 pkgbuild --root "$W/root" --component-plist "$W/parts.plist" --identifier live.icu.obs-plugin.pkg --version "$VER" \
 	--install-location "/Library/Application Support/obs-studio/plugins" "$W/icu-live.pkg" >/dev/null
 cat > "$W/res/fin.html" <<HTML
@@ -43,7 +45,12 @@ cat > "$W/dist.xml" <<XML
 </installer-gui-script>
 XML
 OUT="build/ICU.Live-OBS-$VER.pkg"
-productbuild --distribution "$W/dist.xml" --resources "$W/res" --package-path "$W" --keychain "$KEYCHAIN" --sign "$PKG_ID" "$OUT" >/dev/null
+productbuild --distribution "$W/dist.xml" --resources "$W/res" --package-path "$W" "$W/all.pkg" >/dev/null
+# Se rearma sin el nombre de usuario de quien lo compila
+mkdir "$W/x"
+(cd "$W/x" && xar -xf ../all.pkg && xar -cf ../clean.pkg --compression none --prop-exclude user --prop-exclude uid \
+	--prop-exclude group --prop-exclude gid ./*)
+productsign --timestamp --keychain "$KEYCHAIN" --sign "$PKG_ID" "$W/clean.pkg" "$OUT" >/dev/null
 xcrun notarytool submit "$OUT" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 20m
 xcrun stapler staple "$OUT"
 spctl -a -vv -t install "$OUT"
