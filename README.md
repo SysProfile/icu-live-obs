@@ -287,6 +287,25 @@ El instalador se arma con Inno Setup 6 después de compilar:
 `src/gt-import.cpp`, `/DGT_TEST`, `obs.lib`, `shlwapi.lib` y `xmllite.lib`, y deja las imágenes en la carpeta de la
 variable `GT_TEST_IMAGES`.
 
+## Compilar en Mac y Linux
+
+El mismo plugin, con las mismas plantillas y la importación de títulos GT. Lo propio de cada sistema está en
+`src/posix.cpp` (red y claves), `src/gfx-coretext.cpp` (dibujo en Mac) y `src/gfx-cairo.cpp` (dibujo en Linux).
+Se compila con `build.sh`, que explica qué necesita en su encabezado; `package-mac.sh` arma el instalador de Mac, firmado y
+validado por Apple.
+
+```bash
+./build.sh             # deja build/icu-live.plugin (Mac) o build/linux/icu-live (Linux)
+./build.sh --install   # además lo copia a la carpeta de plugins de tu usuario
+```
+
+- **La clave** se pega en las propiedades de la fuente («Clave nueva») y al aceptar sale de la escena. En Mac queda en
+  el Llavero; en Linux, sin cifrar, en `~/.config/ICU.Live/obs/keys.json`, que solo puede leer tu usuario.
+- **La letra** de las plantillas (Segoe UI) es de Windows: en Mac se usa la del sistema y en Linux Open Sans, Noto Sans o
+  DejaVu Sans, la que haya.
+- Necesita OBS 30 o posterior. Probado con OBS 33 en macOS 27 (Apple Silicon) y, en pantalla virtual, con Ubuntu 24.04,
+  Debian 13, Fedora 45 y Arch (OBS 30 a 33). El OBS de Flatpak no usa esta carpeta de plugins.
+
 ## Etapas
 
 1. Fuente por elementos con plantillas. Hecha.

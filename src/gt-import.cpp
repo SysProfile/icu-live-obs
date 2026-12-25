@@ -15,19 +15,30 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shlwapi.h>
 #include <xmllite.h>
 #include <wrl/client.h>
+#else
+#include <strings.h>
+#include <zlib.h>
+typedef uint8_t BYTE;
+#define _stricmp strcasecmp
+#endif
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <set>
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // Zip
@@ -83,6 +94,7 @@ static bool zip_list(const std::vector<BYTE> &z, std::vector<ZipEntry> &out)
 	return true;
 }
 
+#ifdef _WIN32
 // zlib de OBS, cargado al usarlo (estructura z_stream de zlib en Windows de 64 bits)
 struct ZStream {
 	const BYTE *next_in;
@@ -127,6 +139,23 @@ static bool inflate_raw(const BYTE *in, size_t inlen, std::vector<BYTE> &out, si
 	return r == 1 /* Z_STREAM_END */ && s.total_out == usize;
 }
 
+#else
+static bool inflate_raw(const BYTE *in, size_t inlen, std::vector<BYTE> &out, size_t usize)
+{
+	z_stream s = {};
+	if (inflateInit2(&s, -15) != Z_OK)
+		return false;
+	out.assign(usize, 0);
+	s.next_in = (Bytef *)in;
+	s.avail_in = (uInt)inlen;
+	s.next_out = out.data();
+	s.avail_out = (uInt)usize;
+	int r = inflate(&s, Z_FINISH);
+	inflateEnd(&s);
+	return r == Z_STREAM_END && s.total_out == usize;
+}
+#endif
+
 static bool zip_read(const std::vector<BYTE> &z, const ZipEntry &e, std::vector<BYTE> &out)
 {
 	if (e.usize > 30 * 1024 * 1024 || e.csize > 30 * 1024 * 1024)
@@ -149,7 +178,7 @@ static bool zip_read(const std::vector<BYTE> &z, const ZipEntry &e, std::vector<
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// XML (XmlLite) a un árbol simple
+// XML (XmlLite en Windows; en Mac y Linux, el lector de abajo) a un árbol simple
 
 struct XNode {
 	std::wstring name;
@@ -170,6 +199,155 @@ struct XNode {
 	}
 };
 
+#ifndef _WIN32
+// UTF-8 a wchar_t (32 bits en Mac y Linux); lo que no sea válido se cambia por «?»
+static std::wstring widen(const std::string &s)
+{
+	std::wstring out;
+	for (size_t i = 0; i < s.size();) {
+		unsigned char c = (unsigned char)s[i++];
+		int more = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+		uint32_t v = more <= 0 ? c : c & (0x3F >> more);
+		for (int k = 0; k < more; k++) {
+			if (i >= s.size() || ((unsigned char)s[i] & 0xC0) != 0x80) {
+				more = -1;
+				break;
+			}
+			v = (v << 6) | ((unsigned char)s[i++] & 0x3F);
+		}
+		out += more < 0 || v > 0x10FFFF ? L'?' : (wchar_t)v;
+	}
+	return out;
+}
+
+static void put_utf8(std::string &out, uint32_t v)
+{
+	if (v < 0x80)
+		out += (char)v;
+	else if (v < 0x800) {
+		out += (char)(0xC0 | (v >> 6));
+		out += (char)(0x80 | (v & 0x3F));
+	} else if (v < 0x10000) {
+		out += (char)(0xE0 | (v >> 12));
+		out += (char)(0x80 | ((v >> 6) & 0x3F));
+		out += (char)(0x80 | (v & 0x3F));
+	} else {
+		out += (char)(0xF0 | (v >> 18));
+		out += (char)(0x80 | ((v >> 12) & 0x3F));
+		out += (char)(0x80 | ((v >> 6) & 0x3F));
+		out += (char)(0x80 | (v & 0x3F));
+	}
+}
+
+// Valor de un atributo: entidades de XML y numéricas; saltos de línea y tabulaciones sueltos cuentan como espacio
+static std::string unescape(const std::string &s)
+{
+	std::string out;
+	for (size_t i = 0; i < s.size(); i++) {
+		size_t end = s[i] == '&' ? s.find(';', i) : std::string::npos;
+		if (end == std::string::npos || end - i > 12) {
+			out += s[i] == '\n' || s[i] == '\r' || s[i] == '\t' ? ' ' : s[i];
+			continue;
+		}
+		std::string e = s.substr(i + 1, end - i - 1);
+		if (e == "amp")
+			out += '&';
+		else if (e == "lt")
+			out += '<';
+		else if (e == "gt")
+			out += '>';
+		else if (e == "quot")
+			out += '"';
+		else if (e == "apos")
+			out += '\'';
+		else if (e.size() > 1 && e[0] == '#') {
+			bool hex = e[1] == 'x';
+			uint32_t v = 0;
+			std::from_chars(e.data() + (hex ? 2 : 1), e.data() + e.size(), v, hex ? 16 : 10);
+			put_utf8(out, v && v <= 0x10FFFF && (v < 0xD800 || v > 0xDFFF) ? v : '?');
+		}
+		i = end;
+	}
+	return out;
+}
+
+// Solo lo que hace falta: elementos y atributos. No admite DOCTYPE (así no hay entidades propias que expandir).
+static std::unique_ptr<XNode> parse_xml(std::vector<BYTE> bytes)
+{
+	std::string x;
+	if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+		for (size_t i = 2; i + 1 < bytes.size(); i += 2) {
+			uint32_t v = bytes[i] | (bytes[i + 1] << 8);
+			if (v >= 0xD800 && v < 0xDC00 && i + 3 < bytes.size()) {
+				uint32_t low = bytes[i + 2] | (bytes[i + 3] << 8);
+				v = 0x10000 + ((v - 0xD800) << 10) + ((low - 0xDC00) & 0x3FF);
+				i += 2;
+			}
+			put_utf8(x, v);
+		}
+	} else
+		x.assign(bytes.begin(), bytes.end());
+	auto local = [](const std::string &n) {
+		size_t c = n.find(':');
+		return widen(c == std::string::npos ? n : n.substr(c + 1));
+	};
+	static const char *SPACE = " \t\r\n";
+	auto root = std::make_unique<XNode>();
+	std::vector<XNode *> stack = {root.get()};
+	size_t count = 0, p = 0;
+	while ((p = x.find('<', p)) != std::string::npos) {
+		if (x.compare(p, 4, "<!--") == 0 || x.compare(p, 9, "<![CDATA[") == 0 || x.compare(p, 2, "<?") == 0) {
+			const char *close = x[p + 1] == '?' ? "?>" : x[p + 2] == '-' ? "-->" : "]]>";
+			size_t e = x.find(close, p);
+			if (e == std::string::npos)
+				return root;
+			p = e + strlen(close);
+			continue;
+		}
+		if (x.compare(p, 2, "<!") == 0)
+			return nullptr;
+		if (x.compare(p, 2, "</") == 0) {
+			if (stack.size() > 1)
+				stack.pop_back();
+			p++;
+			continue;
+		}
+		if (++count > 50000 || stack.size() > 64)
+			return nullptr;
+		size_t e = x.find_first_of(" \t\r\n/>", ++p);
+		if (e == std::string::npos)
+			return root;
+		auto n = std::make_unique<XNode>();
+		n->name = local(x.substr(p, e - p));
+		p = e;
+		bool empty = false;
+		for (;;) {
+			p = x.find_first_not_of(SPACE, p);
+			if (p == std::string::npos)
+				return root;
+			if (x[p] == '>' || x[p] == '/') {
+				empty = x[p] == '/';
+				break;
+			}
+			size_t eq = x.find('=', p), q = eq == std::string::npos ? eq : x.find_first_not_of(SPACE, eq + 1);
+			if (q == std::string::npos || (x[q] != '"' && x[q] != '\''))
+				return root;
+			size_t end = x.find(x[q], q + 1);
+			if (end == std::string::npos)
+				return root;
+			std::string an = x.substr(p, eq - p);
+			an.erase(an.find_last_not_of(SPACE) + 1);
+			n->attrs[local(an)] = widen(unescape(x.substr(q + 1, end - q - 1)));
+			p = end + 1;
+		}
+		XNode *raw = n.get();
+		stack.back()->kids.push_back(std::move(n));
+		if (!empty)
+			stack.push_back(raw);
+	}
+	return root;
+}
+#else
 static std::unique_ptr<XNode> parse_xml(std::vector<BYTE> bytes)
 {
 	bool utf16 = bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;
@@ -226,10 +404,12 @@ static std::unique_ptr<XNode> parse_xml(std::vector<BYTE> bytes)
 	}
 	return root;
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // Conversión
 
+#ifdef _WIN32
 static std::string utf8(const std::wstring &w)
 {
 	if (w.empty())
@@ -250,18 +430,53 @@ static std::wstring to_wide_path(const std::string &s)
 	return w;
 }
 
+#else
+static std::string utf8(const std::wstring &w)
+{
+	std::string s;
+	for (wchar_t c : w)
+		put_utf8(s, (uint32_t)c);
+	return s;
+}
+
+static const std::string &to_wide_path(const std::string &s)
+{
+	return s;
+}
+#endif
+
+// «0.1,0.2,…» a números, siempre con punto decimal (en Linux OBS usa el idioma del sistema); devuelve cuántos leyó
+static int numbers(const std::wstring &v, double *out, int max)
+{
+	std::string s = utf8(v);
+	int n = 0;
+	for (size_t a = 0; n < max && a < s.size();) {
+		size_t b = s.find(',', a);
+		std::string one = s.substr(a, b == std::string::npos ? b : b - a);
+		if (one.find_first_of("0123456789") == std::string::npos)
+			break;
+		out[n++] = os_strtod(one.c_str());
+		if (b == std::string::npos)
+			break;
+		a = b + 1;
+	}
+	return n;
+}
+
 // «12.5,40,0» -> {12.5, 40}
 static void pair_of(const std::wstring &v, double &a, double &b)
 {
-	a = b = 0;
-	swscanf_s(v.c_str(), L"%lf,%lf", &a, &b);
+	double d[2] = {0, 0};
+	numbers(v, d, 2);
+	a = d[0];
+	b = d[1];
 }
 
 static double num(const std::wstring &v, double def)
 {
 	if (v.empty())
 		return def;
-	return _wtof(v.c_str());
+	return os_strtod(utf8(v).c_str());
 }
 
 // Columnas conocidas de cada parte de la API (formato vmix), para conectar los textos por su nombre
@@ -437,8 +652,10 @@ static void convert(const XNode *comp, double ox, double oy, double sx, double s
 			// Recorte (Crop Range="izq,arriba,der,abajo" en fracciones): se dibuja la forma entera y se muestra esa parte
 			const XNode *cp = n->child(n->name + L".Crop");
 			const XNode *crop = cp ? cp->child(L"Crop") : nullptr;
-			double c0 = 0, c1 = 0, c2 = 1, c3 = 1;
-			if (crop && swscanf_s(crop->attr(L"Range").c_str(), L"%lf,%lf,%lf,%lf", &c0, &c1, &c2, &c3) == 4 &&
+			double cr[4] = {0, 0, 1, 1};
+			bool ranged = crop && numbers(crop->attr(L"Range"), cr, 4) == 4;
+			double c0 = cr[0], c1 = cr[1], c2 = cr[2], c3 = cr[3];
+			if (ranged &&
 			    (c0 > 0 || c1 > 0 || c2 < 1 || c3 < 1)) {
 				if (plain) {
 					plain = false;

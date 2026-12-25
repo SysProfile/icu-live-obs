@@ -9,14 +9,15 @@
 // vienen vacíos, el texto no se muestra (así no queda « %» suelto). «show_if» (en la placa o en un elemento) lo
 // muestra solo cuando ese campo trae algo distinto de vacío, 0 o false.
 //
-// Los textos se dibujan con DirectWrite (con emojis de color y fuentes de reemplazo) en el hilo de consulta y se
-// suben como textura al dibujar.
+// Los textos se dibujan con DirectWrite (en Mac, Core Text; en Linux, Pango), con emojis de color y fuentes de
+// reemplazo, en el hilo de consulta y se suben como textura al dibujar. Lo propio de Mac y Linux está en posix.h.
 //
 // La placa es un JSON (propiedad «Diseño»); las plantillas de data/templates son el punto de partida.
 #include <obs-module.h>
 #include "gt-import.h"
 #include <util/platform.h>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
 #include <d2d1.h>
@@ -30,12 +31,18 @@
 #include <shlobj.h>
 #include <sddl.h>
 #include <appmodel.h>
+#else
+#include "posix.h"
+#include <strings.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <array>
@@ -89,6 +96,7 @@ static const char *TEMPLATES[][2] = {
 
 using DataMap = std::map<std::string, std::string>; // "channel.viewers" -> "27647"
 
+#ifdef _WIN32
 static std::wstring to_wide(const std::string &s)
 {
 	if (s.empty())
@@ -108,6 +116,11 @@ static std::string from_wide(const wchar_t *w)
 	if (n > 1)
 		WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
 	return s;
+}
+
+static void net_close(HINTERNET h)
+{
+	WinHttpCloseHandle(h);
 }
 
 // GET https://… con WinHTTP; devuelve el cuerpo o vacío si falla
@@ -186,6 +199,13 @@ static std::string http_get(const std::string &url, const std::string &api_key, 
 		WinHttpCloseHandle(mine);
 	return body;
 }
+#else
+// En Mac y Linux el dibujo recibe el texto en UTF-8, como viene
+static const std::string &to_wide(const std::string &s)
+{
+	return s;
+}
+#endif
 
 static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &out);
 
@@ -225,6 +245,9 @@ static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &ou
 			else {
 				char buf[64];
 				snprintf(buf, sizeof(buf), "%.15g", obs_data_item_get_double(it));
+				// En Linux OBS usa el idioma del sistema: en castellano el decimal saldría con coma
+				if (char *comma = strchr(buf, ','))
+					*comma = '.';
 				out[key] = buf;
 			}
 			break;
@@ -239,6 +262,7 @@ static void row_to_map(const std::string &endpoint, obs_data_t *row, DataMap &ou
 // (plugin_config/icu-live/keys.json), con una referencia («key_ref») en la fuente. Solo se leen, para que esas fuentes
 // sigan andando; las nuevas se eligen de la app (ver «Claves de la app ICU.Live para OBS»).
 
+#ifdef _WIN32
 static std::mutex keys_lock;
 
 static std::string keys_file()
@@ -290,17 +314,30 @@ static std::string load_key(const std::string &ref)
 	}
 	return decrypt_b64(enc);
 }
+#else
+static std::string decrypt_b64(const std::string &enc)
+{
+	return key_read(enc);
+}
+
+static std::string load_key(const std::string &)
+{
+	return ""; // esas fuentes son solo de Windows
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // Claves de la app ICU.Live para OBS (21/12/2026): el plugin ya no pide la clave. La app de la Microsoft Store la valida
 // contra la API y la guarda cifrada (DPAPI, usuario de Windows) en C:\ProgramData\ICU.Live\obs\keys-<SID>.json, fuera de
 // AppData porque lo que una app MSIX escribe ahí queda en su carpeta virtual. Cada fuente elige una (key_id); las fuentes
 // de antes siguen con la suya (key_ref) hasta que se elija otra.
+// En Mac y Linux no hay app: la clave se pega en las propiedades de la fuente y la guarda posix.cpp.
 
 struct AppKey {
 	std::string id, name, channel, hint, enc;
 };
 
+#ifdef _WIN32
 static std::string programdata_dir()
 {
 	PWSTR w = nullptr;
@@ -330,10 +367,21 @@ static std::string user_sid()
 	return out;
 }
 
+static std::string app_keys_path()
+{
+	return programdata_dir() + "\\ICU.Live\\obs\\keys-" + user_sid() + ".json";
+}
+#else
+static std::string app_keys_path()
+{
+	return keys_path();
+}
+#endif
+
 static std::vector<AppKey> app_keys()
 {
 	std::vector<AppKey> out;
-	std::string path = programdata_dir() + "\\ICU.Live\\obs\\keys-" + user_sid() + ".json";
+	std::string path = app_keys_path();
 	obs_data_t *root = obs_data_create_from_json_file(path.c_str());
 	if (!root)
 		return out;
@@ -355,7 +403,7 @@ static std::vector<AppKey> app_keys()
 // Huella del archivo de claves: cambia cuando la app agrega, cambia o quita una
 static size_t app_keys_stamp()
 {
-	std::string path = programdata_dir() + "\\ICU.Live\\obs\\keys-" + user_sid() + ".json";
+	std::string path = app_keys_path();
 	char *txt = os_quick_read_utf8_file(path.c_str());
 	size_t h = std::hash<std::string>()(txt ? txt : "");
 	bfree(txt);
@@ -388,6 +436,7 @@ static std::string app_key(const std::string &id)
 	return "";
 }
 
+#ifdef _WIN32
 // Abre la app (protocolo icu-live-obs:, lo registra el paquete); sin la app, la página de ICU.Live
 static void open_companion_app()
 {
@@ -395,6 +444,7 @@ static void open_companion_app()
 	if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"icu-live-obs:", nullptr, nullptr, SW_SHOWNORMAL) <= 32)
 		ShellExecuteW(nullptr, L"open", L"https://icu.live/", nullptr, nullptr, SW_SHOWNORMAL);
 }
+#endif
 
 // Solo https://cdn.icu.live (puerto 443, sin usuario, consulta ni fragmento): la clave no sale hacia otro lado.
 // Se analiza con WinHttpCrackUrl, el mismo que usa la consulta, para que no haya diferencias de interpretación.
@@ -403,6 +453,7 @@ static bool base_allowed(const std::string &base)
 	if (base.compare(0, 8, "https://") != 0 || base.size() > 500 ||
 	    base.find_first_of("?#@\\ \t\r\n") != std::string::npos)
 		return false;
+#ifdef _WIN32
 	std::wstring w = to_wide(base);
 	URL_COMPONENTS uc = {};
 	uc.dwStructSize = sizeof(uc);
@@ -419,6 +470,10 @@ static bool base_allowed(const std::string &base)
 	    uc.dwExtraInfoLength)
 		return false;
 	return _wcsicmp(host, L"cdn.icu.live") == 0;
+#else
+	std::string host = base.substr(8, base.find('/', 8) == std::string::npos ? std::string::npos : base.find('/', 8) - 8);
+	return strcasecmp(host.c_str(), "cdn.icu.live") == 0;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -548,9 +603,9 @@ static void source_view_refresh(void *src); // la vista de la web cambió: hay q
 static void ws_close_handles(WsConn &c)
 {
 	if (HINTERNET h = c.sock.exchange(nullptr))
-		WinHttpCloseHandle(h);
+		net_close(h);
 	if (HINTERNET h = c.ses.exchange(nullptr))
-		WinHttpCloseHandle(h);
+		net_close(h);
 }
 
 // Conexión cortada: sus partes vuelven al HTTP, salvo las que ya trae la conexión que la reemplazó
@@ -638,6 +693,7 @@ static void ws_message(WsConn &c, const std::string &msg)
 }
 
 // Conecta y lee hasta que se corta; devuelve el código de cierre (0 si no llegó a conectarse o se cortó la red)
+#ifdef _WIN32
 static int ws_session(WsConn &c)
 {
 	std::wstring wurl = to_wide(c.base);
@@ -753,6 +809,32 @@ static int ws_session(WsConn &c)
 	ws_close_handles(c);
 	return code;
 }
+
+#else
+static int ws_session(WsConn &c)
+{
+	std::string host = c.base.substr(8), list;
+	host = host.substr(0, host.find('/'));
+	for (const auto &ep : c.eps)
+		list += (list.empty() ? "" : ",") + ep;
+	// Vista guardada (clave «view:<UUID>»): va en la dirección, sin cabecera de clave
+	bool is_view = c.key.compare(0, 5, "view:") == 0, first = true;
+	HINTERNET h = new NetHandle(); // una referencia de esta función y otra de la conexión, para cortarla desde afuera
+	c.ses.store(h);
+	int code = 0;
+	if (!c.stop)
+		code = ws_run_session(host, "/ws/live?part=rows&eps=" + list + (is_view ? "&view=" + c.key.substr(5) : ""),
+				      is_view ? "" : c.key, *h, c.stop, [&](const std::string &msg) {
+					      if (first)
+						      blog(LOG_INFO, "[ICU.Live] conectado en tiempo real");
+					      first = false;
+					      ws_message(c, msg);
+				      });
+	ws_close_handles(c);
+	net_close(h);
+	return code;
+}
+#endif
 
 static void ws_run(std::shared_ptr<WsConn> c)
 {
@@ -889,7 +971,9 @@ static uint32_t parse_color(const char *s, uint32_t def)
 		h = "FF" + h;
 	if (h.size() != 8)
 		return def;
-	return (uint32_t)strtoul(h.c_str(), nullptr, 16);
+	uint32_t v = 0; // from_chars y no strtoul: la de glibc 2.38 no existe en Linux anteriores
+	std::from_chars(h.data(), h.data() + h.size(), v, 16);
+	return v;
 }
 
 static std::string thousands(const std::string &v)
@@ -1477,6 +1561,7 @@ static std::string single_layout(obs_data_t *settings)
 	return json;
 }
 
+#ifdef _WIN32
 // Dibuja un texto con DirectWrite en un mapa de bits BGRA (alfa sin premultiplicar), del tamaño del elemento
 // Emoji propio de YouTube dentro de un texto («:face-green-smiling:»): se dibuja su imagen en el renglón
 struct EmojiImg {
@@ -1976,6 +2061,10 @@ struct TextRenderer {
 	}
 };
 
+#else
+#include "renderer-posix.inl"
+#endif
+
 // Descargas de imágenes (fotos del chat, del destacado): se guardan por dirección; una que falla se reintenta al
 // minuto. Sin la clave de la consulta y solo https.
 // Imágenes de internet: nada de direcciones IP escritas a mano ni nombres locales (la red de la casa o del estudio)
@@ -2007,7 +2096,7 @@ struct ImageBytes {
 static std::mutex images_lock;
 static std::map<std::string, ImageBytes> images;
 
-// Emotes y fotos del chat guardados en la PC (%LOCALAPPDATA%\\ICU.Live\\chat-images), para no volver a bajarlos cada vez
+// Emotes y fotos del chat guardados en la PC (%LOCALAPPDATA%\\ICU.Live\\chat-images; en Mac y Linux, cache_dir), para no volver a bajarlos cada vez
 // que se abre OBS. Las imágenes de la placa no se guardan: el usuario puede cambiarlas sin cambiar la dirección.
 static const uintmax_t DISK_IMAGES_MAX = 100ull * 1024 * 1024;
 
@@ -2017,10 +2106,14 @@ static const std::filesystem::path &disk_images_folder()
 	static const std::filesystem::path folder = [] {
 		namespace fs = std::filesystem;
 		fs::path f;
+#ifdef _WIN32
 		PWSTR w = nullptr;
 		if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &w)))
 			f = fs::path(w) / L"ICU.Live" / L"chat-images";
 		CoTaskMemFree(w);
+#else
+		f = cache_dir();
+#endif
 		if (f.empty())
 			return f;
 		std::error_code ec;
@@ -2062,8 +2155,8 @@ static std::filesystem::path disk_image_file(const std::string &url)
 		a = (a ^ c) * 1099511628211ull;
 		b = b * 33 + c;
 	}
-	wchar_t name[48];
-	swprintf_s(name, L"%016llx%016llx.img", (unsigned long long)a, (unsigned long long)b);
+	char name[48];
+	snprintf(name, sizeof(name), "%016llx%016llx.img", (unsigned long long)a, (unsigned long long)b);
 	return disk_images_folder() / name;
 }
 
@@ -2084,7 +2177,7 @@ static void disk_image_write(const std::string &url, const std::vector<BYTE> &by
 		return;
 	// Primero a un temporal: un corte a mitad no deja una imagen rota
 	std::filesystem::path to = disk_image_file(url), tmp = to;
-	tmp += L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
+	tmp += "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id())) + ".tmp";
 	std::error_code ec;
 	{
 		std::ofstream f(tmp, std::ios::binary);
@@ -2172,6 +2265,8 @@ struct IcuSource {
 	// Sin clave usable: cada 3 s se mira si la app ya cargó una, para que la placa arranque sola
 	std::atomic<bool> needs_key{false};
 	std::atomic<size_t> keys_seen{0};
+	uint64_t remove_asked = 0;  // Mac y Linux: primer clic en «Quitar la clave»
+	bool key_not_saved = false; // Mac y Linux: la clave pegada no se pudo guardar
 	float key_wait = 0, key_retry = 0;
 	std::atomic<bool> chat_list{false}; // elemento suelto gráfico (listado del chat o bloque): se puede estirar con el mouse
 	float stretch_wait = 0;
@@ -2406,12 +2501,36 @@ void IcuSource::fetch_view(const std::string &b)
 	obs_data_release(st);
 }
 
+#ifndef _WIN32
+// Averigua de qué canal es una clave, para mostrarlo en la lista (en Windows lo hace la app)
+static void name_key(const std::string &base, const std::string &key, std::atomic<HINTERNET> *cancel)
+{
+	for (auto &k : app_keys())
+		if (!k.channel.empty() && decrypt_b64(k.enc) == key)
+			return;
+	int code = 0, retry = 0;
+	DataMap row;
+	std::string body = http_get(base + "channel?format=vmix", key, code, retry, cancel);
+	if (code != 200 || !parse_row("channel", body, row))
+		return;
+	// «channel» es el canal; «name», el nombre que se le puso a la consulta
+	std::string name = row["channel.channel"].empty() ? row["channel.name"] : row["channel.channel"];
+	if (!name.empty())
+		key_set_channel(key, name);
+}
+#endif
+
 void IcuSource::fetch_loop()
 {
+#ifdef _WIN32
 	HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
 	{
 		TextRenderer tr;
 		uint64_t last_cv = UINT64_MAX;
+#ifndef _WIN32
+		std::string named; // clave cuyo canal ya se averiguó
+#endif
 		while (!stop) {
 			std::string b, k;
 			std::set<std::string> eps;
@@ -2427,6 +2546,12 @@ void IcuSource::fetch_loop()
 				cv = config_version;
 				dg = data_gen;
 			}
+#ifndef _WIN32
+			if (!k.empty() && k != named && k.compare(0, 5, "view:") != 0 && showing) {
+				named = k;
+				name_key(b, k, &cancel);
+			}
+#endif
 			// Vista de la web: su diseño al empezar, cuando el servidor avisa que cambió y cada 5 minutos
 			bool want_view;
 			{
@@ -2472,8 +2597,10 @@ void IcuSource::fetch_loop()
 				      [&] { return stop.load() || config_version != cv || data_gen != dg || view_refresh.load(); });
 		}
 	}
+#ifdef _WIN32
 	if (SUCCEEDED(co))
 		CoUninitialize();
+#endif
 }
 
 static float clampf(double v, double lo, double hi)
@@ -2703,8 +2830,43 @@ static void apply_card_style(obs_data_t *settings, std::vector<Element> &els)
 	}
 }
 
+// Dónde se carga la clave: en Windows, en la app; en Mac y Linux, en las propiedades de la fuente
+#ifdef _WIN32
+#define KEY_DEAD_STATUS "ICU.Live ya no reconoce la clave (se borró o se generó otra): cargá la nueva en la app ICU.Live para OBS"
+#define KEY_NONE_STATUS "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave"
+#define KEY_GONE_STATUS "El canal elegido ya no está en la app ICU.Live para OBS: elegí otro en las propiedades"
+#define KEY_DEAD_INFO \
+	"ICU.Live ya no reconoce la clave (se borró la consulta o se generó otra). Cargá la nueva en la app ICU.Live para " \
+	"OBS y la placa vuelve sola."
+#define KEY_NONE_INFO "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave. La placa arranca sola."
+#define KEY_LIST_INFO "De qué canal son los datos de esta fuente. Los canales se agregan y se quitan en la app ICU.Live para OBS."
+#else
+#define KEY_DEAD_STATUS "ICU.Live ya no reconoce la clave (se borró o se generó otra): pegá la nueva en las propiedades"
+#define KEY_NONE_STATUS "Falta conectar tu canal: pegá la clave en las propiedades"
+#define KEY_GONE_STATUS "La clave de esta fuente se quitó: elegí otro canal o pegá una clave nueva en las propiedades"
+#define KEY_DEAD_INFO \
+	"ICU.Live ya no reconoce la clave (se borró la consulta o se generó otra). Quitala, pegá la nueva en «Clave nueva» y " \
+	"tocá Aceptar."
+#define KEY_NONE_INFO \
+	"Falta conectar tu canal: generá la clave en icu.live > Integración, pegala en «Clave nueva» y tocá Aceptar."
+#define KEY_LIST_INFO "De qué canal son los datos de esta fuente. Para agregar otro, pegá su clave en «Clave nueva»."
+#endif
+
 void IcuSource::apply(obs_data_t *settings)
 {
+#ifndef _WIN32
+	// Clave recién pegada: se guarda aparte y se borra de la fuente, para que no quede en la colección de escenas
+	std::string typed = obs_data_get_string(settings, "new_key");
+	if (!typed.empty()) {
+		obs_data_erase(settings, "new_key");
+		typed.erase(std::remove_if(typed.begin(), typed.end(), [](unsigned char c) { return c <= ' ' || c > '~'; }),
+			    typed.end());
+		std::string id = typed.empty() || typed.size() > 200 ? "" : key_store(typed);
+		key_not_saved = id.empty();
+		if (!id.empty())
+			obs_data_set_string(settings, "key_id", id.c_str());
+	}
+#endif
 	std::string mode = obs_data_get_string(settings, "mode");
 	bool is_view = mode == "view";
 	std::string vid = is_view ? view_uuid(obs_data_get_string(settings, "view_url")) : "";
@@ -2849,12 +3011,16 @@ void IcuSource::apply(obs_data_t *settings)
 		fade_s = clampf((double)obs_data_get_int(settings, "fade_ms"), 0, 5000) / 1000.0f;
 		if (!base_ok)
 			layout_error = "La dirección de la API tiene que ser https://cdn.icu.live/… (por ejemplo https://cdn.icu.live/v1/)";
+#ifndef _WIN32
+		else if (key_not_saved && k_none)
+			layout_error = "No se pudo guardar la clave en esta computadora: probá pegarla de nuevo";
+#endif
 		else if (k_dead && k_none)
-			layout_error = "ICU.Live ya no reconoce la clave (se borró o se generó otra): cargá la nueva en la app ICU.Live para OBS";
+			layout_error = KEY_DEAD_STATUS;
 		else if (k_none && n_keys == 0)
-			layout_error = "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave";
+			layout_error = KEY_NONE_STATUS;
 		else if (key_gone)
-			layout_error = "El canal elegido ya no está en la app ICU.Live para OBS: elegí otro en las propiedades";
+			layout_error = KEY_GONE_STATUS;
 		else if (k_none)
 			layout_error = "Elegí el canal en las propiedades";
 		else if (is_view && vid.empty())
@@ -2975,7 +3141,7 @@ static void icu_destroy(void *p)
 	s->stop = true;
 	s->wake.notify_all();
 	if (HINTERNET h = s->cancel.exchange(nullptr))
-		WinHttpCloseHandle(h); // corta la consulta en curso: cerrar OBS sin red no espera los tiempos de WinHTTP
+		net_close(h); // corta la consulta en curso: cerrar OBS sin red no espera los tiempos de la consulta
 	if (s->worker.joinable())
 		s->worker.join();
 	ws_want(s, nullptr);
@@ -3272,6 +3438,7 @@ static bool field_changed(obs_properties_t *props, obs_property_t *, obs_data_t 
 	return true;
 }
 
+#ifdef _WIN32
 // ---------------------------------------------------------------------------------------------------------------
 // Aviso de versión nueva (21/12/2026): el plugin se instala y se actualiza con la app ICU.Live para OBS de la Microsoft
 // Store. La Store actualiza la app (y la copia del plugin que trae adentro), pero la copia en la carpeta de OBS la hace la
@@ -3403,6 +3570,8 @@ static void update_check(std::string family)
 	obs_data_release(st);
 }
 
+#endif // _WIN32
+
 // Listado del chat: al estirarlo con el mouse en la vista previa, OBS agranda la imagen (la letra se deformaría).
 // Acá ese tamaño pasa a ser el ancho y el alto de la lista y la escala vuelve a 1, también durante el arrastre: la letra
 // queda siempre del tamaño elegido y lo que cambia es cuántos mensajes entran (Sergio, 21/12/2026).
@@ -3495,6 +3664,7 @@ static void source_tick(void *data, float seconds)
 	}
 }
 
+#ifdef _WIN32
 static bool open_app_clicked(obs_properties_t *, obs_property_t *, void *)
 {
 	open_companion_app();
@@ -3518,6 +3688,49 @@ static void update_properties(obs_properties_t *props)
 	obs_properties_add_button(props, "update_open", "Abrir ICU.Live para OBS", open_app_clicked);
 }
 
+#else
+#ifdef __APPLE__
+#define KEY_FIELD_INFO "La clave de la API de tu canal (icu.live > Integración). Se guarda en el Llavero de la Mac, no en la escena."
+#else
+#define KEY_FIELD_INFO \
+	"La clave de la API de tu canal (icu.live > Integración). Se guarda en un archivo que solo puede leer tu usuario " \
+	"(~/.config/ICU.Live/obs/keys.json), no en la escena."
+#endif
+
+static bool open_web_clicked(obs_properties_t *, obs_property_t *, void *)
+{
+	open_url("https://icu.live/");
+	return false;
+}
+
+// El primer clic pide confirmación en el mismo botón; el segundo la quita (de todas las fuentes que la usan)
+static bool remove_key_clicked(obs_properties_t *, obs_property_t *prop, void *data)
+{
+	auto *s = (IcuSource *)data;
+	uint64_t now = os_gettime_ns();
+	if (!s->remove_asked || now - s->remove_asked > 15000000000ULL) {
+		s->remove_asked = now;
+		obs_property_set_description(prop, "¿Quitarla? Tocá de nuevo para confirmar");
+		return true;
+	}
+	s->remove_asked = 0;
+	obs_source_t *src = s->source;
+	obs_data_t *st = obs_source_get_settings(src);
+	std::string id = obs_data_get_string(st, "key_id");
+	std::vector<AppKey> all = app_keys();
+	if (id.empty() && all.size() == 1)
+		id = all[0].id;
+	if (!id.empty())
+		key_remove(id);
+	obs_data_set_string(st, "key_id", "");
+	obs_data_release(st);
+	obs_property_set_description(prop, "Clave quitada");
+	obs_property_set_enabled(prop, false);
+	obs_source_update(src, nullptr);
+	return true;
+}
+#endif
+
 static obs_properties_t *icu_properties(void *p)
 {
 	// Etiquetas cortas y grupos: la ventana de OBS arma dos columnas y la de las etiquetas toma el ancho de la más
@@ -3525,7 +3738,9 @@ static obs_properties_t *icu_properties(void *p)
 	obs_properties_t *props = obs_properties_create();
 	// Los cambios se aplican al cerrar la ventana: evita una consulta por cada tecla
 	obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
+#ifdef _WIN32
 	update_properties(props);
+#endif
 	// El canal sale de la clave cargada en la app ICU.Live para OBS. Con una sola no se muestra nada: no hay qué elegir
 	// (Sergio, 21/12/2026). La lista aparece con más de un canal, y sin ninguno, el aviso y el botón que abre la app.
 	std::vector<AppKey> akeys = app_keys();
@@ -3551,12 +3766,14 @@ static obs_properties_t *icu_properties(void *p)
 	if ((akeys.empty() && !legacy) || app_dead) {
 		obs_property_t *ki = obs_properties_add_text(
 			props, "key_info",
-			dead || app_dead ? "ICU.Live ya no reconoce la clave (se borró la consulta o se generó otra). Cargá la nueva en "
-					   "la app ICU.Live para OBS y la placa vuelve sola."
-					 : "Falta conectar tu canal: abrí la app ICU.Live para OBS y pegá la clave. La placa arranca sola.",
+			dead || app_dead ? KEY_DEAD_INFO : KEY_NONE_INFO,
 			OBS_TEXT_INFO);
 		obs_property_text_set_info_type(ki, OBS_TEXT_INFO_WARNING);
+#ifdef _WIN32
 		obs_properties_add_button(props, "key_app", "Abrir ICU.Live para OBS", open_app_clicked);
+#else
+		obs_properties_add_button(props, "key_web", "Abrir icu.live", open_web_clicked);
+#endif
 	}
 	if (akeys.size() + (legacy ? 1 : 0) > 1 || (gone && !akeys.empty())) {
 		obs_property_t *keyp =
@@ -3569,13 +3786,21 @@ static obs_properties_t *icu_properties(void *p)
 			for (auto &o : akeys)
 				same += o.channel == k.channel;
 			std::string label = k.channel.empty() ? k.name : k.channel;
+			if (label.empty())
+				label = "Clave …" + k.hint;
 			if (same > 1 && !k.channel.empty())
 				label += " · " + (k.name.empty() ? "…" + k.hint : k.name);
 			obs_property_list_add_string(keyp, label.c_str(), k.id.c_str());
 		}
 		obs_property_set_long_description(
-			keyp, "De qué canal son los datos de esta fuente. Los canales se agregan y se quitan en la app ICU.Live para OBS.");
+			keyp, KEY_LIST_INFO);
 	}
+#ifndef _WIN32
+	obs_property_t *nk = obs_properties_add_text(props, "new_key", "Clave nueva", OBS_TEXT_PASSWORD);
+	obs_property_set_long_description(nk, KEY_FIELD_INFO);
+	if (p && !akeys.empty() && (akeys.size() == 1 || (!cur_id.empty() && !gone)))
+		obs_properties_add_button2(props, "key_remove", "Quitar la clave de este canal", remove_key_clicked, p);
+#endif
 
 	obs_property_t *mode =
 		obs_properties_add_list(props, "mode", "Tipo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -3950,7 +4175,7 @@ static void icu_render(void *p, gs_effect_t *)
 		float frac = 1.0f;
 		if (!e.fill.empty()) {
 			auto it = s->data.find(e.fill);
-			double v = it == s->data.end() ? 0 : atof(it->second.c_str());
+			double v = it == s->data.end() ? 0 : os_strtod(it->second.c_str());
 			float target = (float)(v / e.fill_max);
 			target = target < 0 ? 0 : (target > 1 ? 1 : target);
 			// La barra llega al valor nuevo en medio segundo, más o menos
@@ -3978,6 +4203,7 @@ static uint32_t icu_height(void *p)
 
 MODULE_EXPORT bool obs_module_load(void)
 {
+#ifdef _WIN32
 	// Si la app que copió el plugin se desinstaló (MSIX no deja borrar la copia), el plugin no registra la fuente
 	std::string family = installer_family();
 	if (!family.empty() && package_path(family).empty()) {
@@ -3985,6 +4211,7 @@ MODULE_EXPORT bool obs_module_load(void)
 		     plugin_dir().c_str());
 		return true;
 	}
+#endif
 	obs_source_info info = {};
 	info.id = "icu_live_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
@@ -4011,20 +4238,24 @@ MODULE_EXPORT bool obs_module_load(void)
 	bfree(err);
 	obs_leave_graphics();
 	blog(LOG_INFO, "[ICU.Live] plugin cargado (versión %s)", ICU_PLUGIN_VERSION);
+#ifdef _WIN32
 	update_stop = false;
 	if (!family.empty())
 		update_thread = std::thread(update_check, family);
+#endif
 	return true;
 }
 
 MODULE_EXPORT void obs_module_unload(void)
 {
+#ifdef _WIN32
 	// El aviso de versión: se corta la consulta y, si el cartel quedó abierto, se cierra antes de esperar al hilo
 	update_stop = true;
 	if (HWND box = FindWindowW(L"#32770", UPDATE_BOX_TITLE))
 		PostMessageW(box, WM_COMMAND, IDNO, 0);
 	if (update_thread.joinable())
 		update_thread.join();
+#endif
 	// Las conexiones en tiempo real se cortan y se esperan (no pueden quedar hilos andando sin el plugin)
 	std::vector<std::shared_ptr<WsConn>> conns;
 	{
