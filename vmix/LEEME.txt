@@ -1,0 +1,32 @@
+﻿Títulos de ICU.Live para vMix (ejemplo sin clave)
+Probado en vMix 30.
+
+Qué trae: ICU.Live.vmix, con 19 títulos, sus Data Sources ya creados y el script de alertas; los títulos
+sueltos (.gtzip) y la carpeta Scripts.
+
+1. Descomprimí todo en una misma carpeta: los títulos tienen que quedar al lado de ICU.Live.vmix.
+2. Poné tu clave: abrí ICU.Live.vmix con el Bloc de notas, Edición > Reemplazar, buscá TU_CLAVE, escribí la clave de
+   tu consulta, tocá «Reemplazar todo» y guardá. Queda puesta en los Data Sources y en el script. La clave está en el
+   panel, en Acceso remoto: es lo que sigue a key= en la dirección. No compartas el archivo con la clave.
+3. En vMix: Open y elegí ICU.Live.vmix. Ojo: reemplaza la producción abierta; guardala antes.
+4. Los títulos se actualizan solos cada pocos segundos. Mientras no llegan datos se ven los de ejemplo: si no
+   cambian, revisá la clave (en Data Sources, el error 401 en rojo es una clave equivocada).
+
+Para sumarlos a una producción que ya tenés:
+- Agregá el .gtzip con Add Input > Title.
+- Clic derecho en el título > Title Editor > Data Source > Manage > + > JSON, con la dirección
+  https://cdn.icu.live/v1/<parte>?key=<clave>&format=vmix
+- En el cuadro Data Source elegí esa fuente, la tabla JSON, Column «Auto» y tildá «Apply to all Fields in this Title»:
+  cada campo se llama igual que su columna. Si una columna se usa dos veces, como en las barras altas, la copia
+  termina en _2, _3…: va a la misma columna.
+
+Columnas: <campo>_show trae el texto listo («27.647 espectadores», o vacío si no hay dato) y <campo>_bar, la barra.
+
+Alertas de producción: avisan cuando caen o suben fuerte los espectadores, cuando el chat se dispara o se apaga, con
+un pico nuevo o un cambio de puesto (los umbrales se ajustan en Control del vivo).
+- vMix: el script «ICU.Live alertas» ya viene en el preset, detenido. Settings > Scripting, elegilo y tocá Start.
+  Cada alerta nueva sale unos segundos en el título «ICU.Live Alerta», en el Overlay 1.
+  En otra producción: Settings > Scripting > Add, pegá Scripts\ICU.Live alertas.vb, Save y Start.
+- Bitfocus Companion (Stream Deck): Scripts\icu-live-companion.ps1, clic derecho > Ejecutar con PowerShell. Con cada
+  alerta nueva aprieta el botón de Companion que se indica arriba del script (página/fila/columna).
+La consulta tiene que tener tildado «Espectadores».

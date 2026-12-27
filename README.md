@@ -165,14 +165,28 @@ Los cambios se aplican al tocar **Aceptar**. Si un texto no entra en su caja, la
 
 ## Títulos GT para vMix
 
-Los mismos diseños de las plantillas, como títulos GT de vMix (probados en vMix 24). Cada campo del título se llama
+Los mismos diseños de las plantillas, como títulos GT de vMix (probados en vMix 30). Cada campo del título se llama
 igual que la columna de `https://cdn.icu.live/v1/<parte>?key=<clave>&format=vmix` que muestra, así que al conectarlo a
-un Data Source JSON vMix los une solo. La forma más rápida: en el portal de ICU.Live (https://cdn.icu.live), con tu
-consulta elegida, **Bajar los títulos para vMix** trae los 18 con un preset ya conectado y tu clave puesta. También
-están todos juntos en [`vmix/ICU.Live-vMix-titulos-GT.zip`](vmix/ICU.Live-vMix-titulos-GT.zip).
+un Data Source JSON vMix los une solo.
 
-- Las barras son texto: la columna `<campo>_bar` trae un bloque █ por cada 1 %. Si una columna se usa dos veces (las
-  barras altas), la copia del campo termina en `_2`, `_3`… y va a la misma columna.
+**Producción de ejemplo:** [`vmix/ICU.Live-vMix-titulos-GT.zip`](vmix/ICU.Live-vMix-titulos-GT.zip) trae
+[`ICU.Live.vmix`](vmix/ICU.Live.vmix) lista para abrir, con los 19 títulos, sus Data Sources ya creados y el script de
+alertas de producción:
+
+1. Descomprimí todo en una misma carpeta.
+2. Abrí `ICU.Live.vmix` con el Bloc de notas, reemplazá `TU_CLAVE` por la clave de tu consulta y guardá.
+3. En vMix, **Open** y elegí `ICU.Live.vmix`. Reemplaza la producción abierta: guardala antes.
+4. Para las alertas, en **Settings › Scripting** elegí «ICU.Live alertas» y tocá **Start**.
+
+En el portal de ICU.Live (https://cdn.icu.live), con tu consulta elegida, **Bajar los títulos para vMix** trae lo mismo
+con tu clave ya puesta. Los pasos con imágenes, también para sumar un título a otra producción, están en el
+[manual](https://monitor.icu.live/manual/#v-vmix-titulo).
+
+![vMix con la producción de ejemplo de ICU.Live](docs/img/vmix/paso_principal.jpg)
+
+- La columna `<campo>_show` trae el texto listo («27.647 espectadores», o vacío si no hay dato).
+- Las barras son texto: la columna `<campo>_bar` trae un bloque █ por cada 1 %. Las barras altas repiten el campo como
+  `_bar_2`, `_bar_3`…, que también son columnas.
 - vMix no puede ocultar una parte del título según un dato: un campo vacío no muestra nada (por ejemplo, la cuarta
   opción de una encuesta de tres).
 - Las imágenes son capturas de vMix con datos de ejemplo.
@@ -213,6 +227,10 @@ están todos juntos en [`vmix/ICU.Live-vMix-titulos-GT.zip`](vmix/ICU.Live-vMix-
 <tr>
 <td width="50%"><img src="docs/img/vmix/ICU_Live_Sorteo.png" alt="Sorteo (ganador)"><br><b>Sorteo (ganador)</b>. Sorteo: término, participantes y ganadores.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Sorteo.gtzip">ICU_Live_Sorteo.gtzip</a></td>
 <td width="50%"><img src="docs/img/vmix/ICU_Live_Ranking.png" alt="Ranking en vivo"><br><b>Ranking en vivo</b>. Ranking en vivo: los 5 canales con más espectadores y tu puesto.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Ranking.gtzip">ICU_Live_Ranking.gtzip</a></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/img/vmix/ICU_Live_Alerta.png" alt="Alerta de producción"><br><b>Alerta de producción</b>. El texto de la alerta; lo llena el script.<br>⬇️ <a href="https://github.com/SysProfile/icu-live-obs/raw/master/vmix/ICU_Live_Alerta.gtzip">ICU_Live_Alerta.gtzip</a></td>
+<td width="50%"></td>
 </tr>
 </table>
 
