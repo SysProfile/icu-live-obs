@@ -87,7 +87,7 @@ clave de este canal», en las propiedades de la fuente. Las imágenes están en 
      barras), meta, mensaje destacado, último Super Chat, sorteo, ronda de likes, segmento, medidor y ánimo del chat,
      los que más comentan, búsqueda en el chat, programación y ranking. Cada uno se ve solo cuando hay algo para
      mostrar, y la consulta tiene que tener tildado ese dato en Acceso remoto.
-   - **Vista de la web**: se pega el enlace de una vista armada en el panel (Integración > Vistas para superponer) y
+   - **Vista de la web**: se pega el enlace de una vista armada en el panel (Integración > Placas de OBS y conductor) y
      la placa se dibuja como en la web: elementos, posiciones, colores, títulos y animación. No hace falta clave:
      el enlace da acceso solo a lo que muestra esa vista. Si la vista se cambia en el panel, la fuente la actualiza
      sola. La pantalla del conductor no se puede usar en OBS.
@@ -282,7 +282,7 @@ Chat», «Zócalo del segmento», «Medidor del chat», «Resultado de la encues
 `likes_ronda`, `superchat`, `segmento`, `medidor_chat`, `encuesta_resultado`, `ranking`). El medidor usa
 `tools.chat_meter_level` (0 a 100, con el promedio de los últimos 10 minutos en la mitad). El ranking sale de la parte
 `ranking` (cdn.icu.live/v1/ranking): `ranking.channels_1_channel`, `_viewers`, `_share`… y `ranking.mine_position`.
-Las mismas vistas se pueden armar en «Vistas para superponer» de icu.live y traer con «Vista de la web».
+Las mismas vistas se pueden armar en «Placas de OBS y conductor» de icu.live y traer con «Vista de la web».
 
 En el modo «Elemento suelto» se puede poner un **Título** chico encima del dato y elegir la **Animación** con que
 entra cada valor nuevo.
